@@ -13,7 +13,7 @@
 
   const TABS = {
     employee: [['worklog', 'ثبت کارکرد']],
-    accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من']],
+    accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من'], ['worklog', 'ثبت کارکرد']],
     admin: [['dashboard', 'داشبورد'], ['approvals', 'تایید رکوردها'], ['worklogs', 'گزارش کارکرد'], ['salary', 'حقوق'],
       ['finance', 'گزارش مالی'], ['budget', 'بودجه پروژه‌ها'], ['entry', 'ثبت هزینه/درآمد'], ['projects', 'پروژه‌ها'],
       ['users', 'کاربران'], ['settings', 'تنظیمات']]
@@ -537,7 +537,7 @@
     const [users, projects] = await Promise.all([api('GET', '/api/admin/users'), api('GET', '/api/admin/projects')]);
     const f = { jy: S.today.jy, jm: S.today.jm, user_id: '', project_id: '' };
     view.innerHTML = '<div class="card"><div class="card-head"><h2>گزارش کارکرد</h2></div><div class="row">' + periodFilters(f) +
-      '<label class="field"><span>کارشناس</span><select data-f="user_id">' + options(users.filter((u) => u.role === 'employee').map((u) => [u.id, u.full_name + (u.active ? '' : ' (غیرفعال)')]), '', { blank: 'همه' }) + '</select></label>' +
+      '<label class="field"><span>کارشناس</span><select data-f="user_id">' + options(users.filter((u) => u.role !== 'admin').map((u) => [u.id, u.full_name + (u.active ? '' : ' (غیرفعال)')]), '', { blank: 'همه' }) + '</select></label>' +
       '<label class="field"><span>پروژه</span><select data-f="project_id">' + options(projects.map((p) => [p.id, p.title]), '', { blank: 'همه' }) + '</select></label></div></div>' +
       '<div data-out></div>';
     async function load() {
@@ -680,10 +680,10 @@
     view.innerHTML = '<div class="card"><div class="card-head"><h2>کاربران</h2><span class="spacer"></span><button class="btn" data-add>+ کاربر جدید</button></div>' +
       table(['نام', 'نام کاربری', 'نقش', 'حقوق ماهانه', 'ساعت این ماه', 'وضعیت', ''],
         rows.map((u) => [esc(u.full_name) + (u.must_change_password ? ' <span class="small muted">(هنوز رمز را عوض نکرده)</span>' : ''), '<span class="num">' + esc(u.username) + '</span>',
-          esc(ROLE[u.role]), money(u.monthly_salary), u.role === 'employee' ? faHours(u.month_hours) : '—', u.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
+          esc(ROLE[u.role]), money(u.monthly_salary), u.role !== 'admin' ? faHours(u.month_hours) : '—', u.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
           '<div class="actions"><button class="btn light sm" data-edit="' + u.id + '">ویرایش</button><button class="btn light sm" data-pass="' + u.id + '">رمز جدید</button></div>'])) +
       '<p class="hint">کاربران حذف نمی‌شوند تا سوابقشان بماند؛ برای پایان همکاری، کاربر را غیرفعال کنید. کاربر غیرفعال دیگر نمی‌تواند وارد شود.</p></div>';
-    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — فقط ثبت کارکرد'], ['accountant', 'حسابدار — فقط ثبت هزینه و درآمد'], ['admin', 'مدیر — دسترسی کامل']], v || 'employee') + '</select></label>';
+    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — فقط ثبت کارکرد'], ['accountant', 'حسابدار — ثبت هزینه، درآمد و کارکرد خودش'], ['admin', 'مدیر — دسترسی کامل']], v || 'employee') + '</select></label>';
     $('[data-add]', view).onclick = () => modal('کاربر جدید',
       '<label class="field"><span>نام و نام خانوادگی</span><input name="full_name" required maxlength="100"></label>' +
       '<label class="field"><span>نام کاربری (انگلیسی، برای ورود)</span><input name="username" class="ltr" required pattern="[A-Za-z0-9._\\-]{3,32}" placeholder="ali.rezaei"></label>' +
