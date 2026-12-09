@@ -303,30 +303,60 @@
 
   async function viewWorklog(view) {
     const projects = await api('GET', '/api/projects/active');
+    const MAX = S.cfg.maxDailyHours;
+    const DURATIONS = S.cfg.durations.map((h) => [h, h === 0.5 ? 'نیم ساعت' : faHours(h) + ' ساعت']);
+    const MAX_ROWS = Math.ceil(MAX / Math.min(...S.cfg.durations));
     let cur = { ...S.today };
     let loaded = null;
+    let editable = true;
 
     view.innerHTML = '<div class="card"><div class="card-head"><h2>ثبت کارکرد روزانه</h2><span class="spacer"></span>' +
       '<div class="daynav"><button class="btn light sm" data-prev>روز قبل ›</button>' + dateInput('day', cur) +
       '<button class="btn light sm" data-next>‹ روز بعد</button><button class="btn light sm" data-today>امروز</button></div></div>' +
       '<div class="status-line info" data-status>در حال بارگذاری...</div>' +
-      '<div class="slots" data-slots></div>' +
+      '<div class="wl-head"><span>پروژه</span><span>مدت</span><span>عنوان فعالیت</span><span>وضعیت</span><span></span></div>' +
+      '<div class="slots" data-rows></div>' +
+      '<div class="actions wl-foot"><button type="button" class="btn light" data-add>+ افزودن ردیف</button>' +
+      '<span class="spacer"></span><span class="badge neutral" data-day-total></span></div>' +
       '<div class="actions"><button class="btn" data-save>ذخیره گزارش این روز</button>' +
-      '<span class="hint">هر بازه ' + faDigits(S.cfg.hoursPerSlot) + ' ساعت حساب می‌شود. برای حذف یک بازه، علامت × را بزنید و ذخیره کنید.</span></div></div>' +
+      '<span class="hint">برای هر کاری که روی یک پروژه انجام داده‌اید یک ردیف بزنید. حداکثر ' + faHours(MAX) + ' ساعت در روز. برای حذف ردیف، علامت × را بزنید و ذخیره کنید.</span></div></div>' +
       '<div class="card"><div class="card-head"><h3 data-month-title></h3><span class="spacer"></span><span class="badge neutral" data-month-total></span></div>' +
       '<div class="days" data-days></div><div data-month-projects></div></div>';
 
     const status = (cls, text) => { const el = $('[data-status]', view); el.className = 'status-line ' + cls; el.textContent = text; };
+    const rowsBox = () => $('[data-rows]', view);
 
-    function slotHtml(i, row, editable) {
+    function rowHtml(row) {
       let projOpts = projects.map((p) => [p.id, p.title]);
-      if (row && !projects.some((p) => p.id === row.project_id)) projOpts = [[row.project_id, row.project_title + ' (غیرفعال)'], ...projOpts];
+      if (row && row.project_id && !projects.some((p) => p.id === row.project_id)) projOpts = [[row.project_id, row.project_title + ' (غیرفعال)'], ...projOpts];
       const dis = editable ? '' : ' disabled';
-      return '<div class="slot' + (row ? ' filled' : '') + '" data-slot="' + i + '"><span class="time">' + faDigits(S.cfg.slots[i]) + '</span>' +
-        '<input name="activity" placeholder="عنوان فعالیت" maxlength="300" value="' + esc(row ? row.activity : '') + '"' + dis + '>' +
-        '<select name="project"' + dis + '>' + options(projOpts, row ? row.project_id : '', { blank: '— پروژه —' }) + '</select>' +
-        '<select name="status"' + dis + '>' + options(Object.entries(WORK_STATUS), row ? row.status : '', { blank: '— وضعیت —' }) + '</select>' +
-        '<button type="button" class="clear" title="پاک کردن این بازه"' + dis + '>×</button></div>';
+      return '<div class="slot wl' + (row ? ' filled' : '') + '">' +
+        '<select name="project" aria-label="پروژه"' + dis + '>' + options(projOpts, row ? row.project_id : '', { blank: '— پروژه —' }) + '</select>' +
+        '<select name="hours" aria-label="مدت"' + dis + '>' + options(DURATIONS, row ? row.hours : '', { blank: '— مدت —' }) + '</select>' +
+        '<input name="activity" aria-label="عنوان فعالیت" placeholder="عنوان فعالیت" maxlength="300" value="' + esc(row ? row.activity : '') + '"' + dis + '>' +
+        '<select name="status" aria-label="وضعیت"' + dis + '>' + options(Object.entries(WORK_STATUS), row ? row.status : '', { blank: '— وضعیت —' }) + '</select>' +
+        '<button type="button" class="clear" title="حذف این ردیف"' + dis + '>×</button></div>';
+    }
+
+    function readRows() {
+      return $$('.slot', rowsBox()).map((el) => ({
+        project_id: $('[name=project]', el).value, hours: $('[name=hours]', el).value,
+        activity: $('[name=activity]', el).value.trim(), status: $('[name=status]', el).value
+      })).filter((r) => r.activity || r.project_id || r.hours || r.status);
+    }
+
+    function refreshTotal() {
+      const total = readRows().reduce((s, r) => s + (Number(r.hours) || 0), 0);
+      const el = $('[data-day-total]', view);
+      el.textContent = 'جمع این روز: ' + faHours(total) + ' از ' + faHours(MAX) + ' ساعت';
+      el.className = 'badge ' + (total > MAX ? 'rejected' : total > 0 ? 'approved' : 'neutral');
+      const count = $$('.slot', rowsBox()).length;
+      $('[data-add]', view).disabled = !editable || count >= MAX_ROWS;
+    }
+
+    function addRow(row) {
+      rowsBox().insertAdjacentHTML('beforeend', rowHtml(row || null));
+      refreshTotal();
     }
 
     async function load() {
@@ -334,19 +364,24 @@
       const tDay = J.j2d(S.today.jy, S.today.jm, S.today.jd), cDay = J.j2d(cur.jy, cur.jm, cur.jd);
       $('[data-next]', view).disabled = cDay >= tDay;
       if (cDay > tDay) {
-        $('[data-slots]', view).innerHTML = '';
+        rowsBox().innerHTML = '';
+        editable = false;
         $('[data-save]', view).disabled = true;
+        refreshTotal();
         status('warn', 'تاریخ آینده قابل ثبت نیست.');
         return;
       }
       status('info', 'در حال بارگذاری...');
       const data = await api('GET', '/api/worklog?' + qs(cur));
       loaded = data;
-      const byslot = new Map(data.rows.map((r) => [r.slot, r]));
-      $('[data-slots]', view).innerHTML = S.cfg.slots.map((_, i) => slotHtml(i, byslot.get(i), data.editable)).join('');
-      $('[data-save]', view).disabled = !data.editable;
-      if (!data.editable) status('warn', data.reason);
-      else if (data.rows.length) status('ok', 'گزارش ' + faDigits(data.date.key) + ' ثبت شده است (' + faDigits(data.rows.length * S.cfg.hoursPerSlot) + ' ساعت). می‌توانید ویرایش و دوباره ذخیره کنید.');
+      editable = data.editable;
+      rowsBox().innerHTML = data.rows.map(rowHtml).join('');
+      if (!data.rows.length && editable) addRow();
+      $('[data-save]', view).disabled = !editable;
+      refreshTotal();
+      const total = data.rows.reduce((s, r) => s + r.hours, 0);
+      if (!editable) status('warn', data.reason);
+      else if (data.rows.length) status('ok', 'گزارش ' + faDigits(data.date.key) + ' ثبت شده است (' + faHours(total) + ' ساعت). می‌توانید ویرایش و دوباره ذخیره کنید.');
       else status('info', 'برای ' + faDigits(data.date.key) + ' هنوز گزارشی ثبت نشده است.');
       loadMonth();
     }
@@ -367,34 +402,38 @@
     function go(d) { setDateInput(view, 'day', d); load().catch((e) => status('bad', e.message)); }
 
     bindDateInput(view, 'day', () => load().catch((e) => status('bad', e.message)));
-    $('[data-prev]', view).onclick = () => { const d = J.addDays(cur.jy, cur.jm, cur.jd, -1); go(d); };
-    $('[data-next]', view).onclick = () => { const d = J.addDays(cur.jy, cur.jm, cur.jd, 1); go(d); };
+    $('[data-prev]', view).onclick = () => go(J.addDays(cur.jy, cur.jm, cur.jd, -1));
+    $('[data-next]', view).onclick = () => go(J.addDays(cur.jy, cur.jm, cur.jd, 1));
     $('[data-today]', view).onclick = () => go(S.today);
+    $('[data-add]', view).onclick = () => { addRow(); const last = $$('.slot', rowsBox()).pop(); if (last) $('[name=project]', last).focus(); };
     $('[data-days]', view).addEventListener('click', (e) => { const b = e.target.closest('[data-day]'); if (b) go({ jy: cur.jy, jm: cur.jm, jd: Number(b.dataset.day) }); });
-    $('[data-slots]', view).addEventListener('click', (e) => {
+    rowsBox().addEventListener('click', (e) => {
       if (!e.target.classList.contains('clear')) return;
-      const slot = e.target.closest('.slot');
-      $('[name=activity]', slot).value = ''; $('[name=project]', slot).value = ''; $('[name=status]', slot).value = '';
-      slot.classList.remove('filled');
+      e.target.closest('.slot').remove();
+      if (!$$('.slot', rowsBox()).length) addRow();
+      refreshTotal();
     });
-    $('[data-slots]', view).addEventListener('input', (e) => {
-      const slot = e.target.closest('.slot');
-      if (slot) slot.classList.toggle('filled', !!($('[name=activity]', slot).value || $('[name=project]', slot).value));
-    });
+    const onEdit = (e) => {
+      const row = e.target.closest('.slot');
+      if (row) row.classList.toggle('filled', !!($('[name=activity]', row).value || $('[name=project]', row).value));
+      refreshTotal();
+    };
+    rowsBox().addEventListener('input', onEdit);
+    rowsBox().addEventListener('change', onEdit);
     $('[data-save]', view).onclick = (e) => guard(e.currentTarget, async () => {
-      const rows = $$('.slot', view).map((el) => ({
-        slot: Number(el.dataset.slot), activity: $('[name=activity]', el).value.trim(),
-        project_id: $('[name=project]', el).value, status: $('[name=status]', el).value
-      })).filter((r) => r.activity || r.project_id || r.status);
-      for (const r of rows) {
-        const label = faDigits(S.cfg.slots[r.slot]);
-        if (!r.activity) throw new Error('عنوان فعالیت بازه ' + label + ' خالی است.');
-        if (!r.project_id) throw new Error('پروژه بازه ' + label + ' را انتخاب کنید.');
-        if (!r.status) throw new Error('وضعیت بازه ' + label + ' را انتخاب کنید.');
-      }
+      const rows = readRows();
+      rows.forEach((r, i) => {
+        const label = 'ردیف ' + faDigits(i + 1);
+        if (!r.project_id) throw new Error('پروژه ' + label + ' را انتخاب کنید.');
+        if (!r.hours) throw new Error('مدت زمان ' + label + ' را انتخاب کنید.');
+        if (!r.activity) throw new Error('عنوان فعالیت ' + label + ' خالی است.');
+        if (!r.status) throw new Error('وضعیت ' + label + ' را انتخاب کنید.');
+      });
+      const total = rows.reduce((s, r) => s + Number(r.hours), 0);
+      if (total > MAX) throw new Error('جمع ساعت‌های این روز ' + faHours(total) + ' ساعت است؛ حداکثر ' + faHours(MAX) + ' ساعت مجاز است.');
       if (!rows.length && !(loaded && loaded.rows.length)) throw new Error('هیچ فعالیتی وارد نشده است.');
-      const res = await api('PUT', '/api/worklog', { ...cur, rows });
-      toast(res.count ? 'گزارش ذخیره شد: ' + faDigits(res.count) + ' فعالیت، ' + faDigits(res.hours) + ' ساعت.' : 'گزارش این روز حذف شد.', 'ok');
+      const res = await api('PUT', '/api/worklog', { ...cur, rows: rows.map((r) => ({ ...r, hours: Number(r.hours) })) });
+      toast(res.count ? 'گزارش ذخیره شد: ' + faDigits(res.count) + ' فعالیت، ' + faHours(res.hours) + ' ساعت.' : 'گزارش این روز حذف شد.', 'ok');
       await load();
     });
     await load();
@@ -550,8 +589,8 @@
         '<div class="card"><h3>به تفکیک کارشناس</h3>' + bars(d.byUser.map((x) => ({ name: x.name, value: x.hours })), (v) => faHours(v) + ' ساعت') + '</div></div>' +
         '<div class="card"><div class="card-head"><h3>جزئیات</h3><span class="spacer"></span><button type="button" class="btn light sm" data-csv="/api/admin/export/worklogs.csv?' + q + '">دانلود اکسل (CSV)</button></div>' +
         (d.truncated ? '<p class="hint">فقط ۲۰۰۰ ردیف آخر نمایش داده می‌شود؛ برای همه، فایل اکسل را بگیرید.</p>' : '') +
-        table(['تاریخ', 'کارشناس', 'بازه', 'عنوان فعالیت', 'پروژه', 'وضعیت', 'ساعت'],
-          d.rows.map((r) => [dateFa(r.date), esc(r.user), '<span class="num">' + faDigits(r.slot) + '</span>', esc(r.activity), esc(r.project),
+        table(['تاریخ', 'کارشناس', 'پروژه', 'عنوان فعالیت', 'وضعیت', 'ساعت'],
+          d.rows.map((r) => [dateFa(r.date), esc(r.user), esc(r.project), esc(r.activity),
             badge(r.status, WORK_STATUS[r.status]), faHours(r.hours)]), { tall: true }) + '</div>';
       paint(out);
     }

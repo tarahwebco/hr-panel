@@ -121,12 +121,14 @@ input.ltr { direction: ltr; text-align: left; }
 
 /* ---------- ثبت کارکرد ---------- */
 .slots { display: grid; gap: .6rem; }
-.slot {
-  display: grid; grid-template-columns: 110px 1fr 220px 150px 36px; gap: .5rem; align-items: center;
+.slot, .wl-head {
+  display: grid; grid-template-columns: 240px 130px 1fr 150px 36px; gap: .5rem; align-items: center;
   padding: .6rem; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd;
 }
 .slot.filled { background: var(--primary-soft); border-color: #c9dbee; }
-.slot .time { font-weight: 600; font-size: .9rem; white-space: nowrap; }
+.wl-head { border: 0 !important; background: none !important; padding: 0 .6rem .3rem; font-size: .82rem; color: var(--muted); font-weight: 600; }
+.wl-foot { margin: .6rem 0 1rem; }
+.wl-foot .spacer { flex: 1; }
 .slot .clear { border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 1.2rem; border-radius: 6px; height: 36px; }
 .slot .clear:hover { background: #eef1f4; color: var(--bad); }
 .daynav { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
@@ -192,9 +194,12 @@ td.empty { text-align: center; color: var(--muted); padding: 1.5rem; }
   .topbar .who span.role { display: none; }
   .tabs { top: 48px; padding: .3rem .4rem 0; }
   .slot { grid-template-columns: 1fr 36px; }
-  .slot .time { grid-column: 1; text-align: right; }
-  .slot .clear { grid-column: 2; grid-row: 1; }
-  .slot > :not(.time):not(.clear) { grid-column: 1 / -1; }
+  .wl-head { display: none; }
+  .slot { grid-template-columns: 1fr 120px 36px; }
+  .slot [name=project] { grid-column: 1; grid-row: 1; }
+  .slot [name=hours] { grid-column: 2; grid-row: 1; }
+  .slot .clear { grid-column: 3; grid-row: 1; }
+  .slot [name=activity], .slot [name=status] { grid-column: 1 / -1; }
   .grid.two { grid-template-columns: 1fr; }
   .bar { grid-template-columns: 35% 1fr auto; }
 }
