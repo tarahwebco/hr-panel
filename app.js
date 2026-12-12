@@ -688,17 +688,29 @@
 
   async function viewProjects(view) {
     const rows = await api('GET', '/api/admin/projects');
-    view.innerHTML = '<div class="card"><div class="card-head"><h2>پروژه‌ها</h2><span class="spacer"></span><button class="btn" data-add>+ پروژه جدید</button></div>' +
-      table(['کد', 'عنوان', 'وضعیت', 'شروع', 'پایان', 'مبلغ قرارداد', 'بودجه اختصاصی', 'کل ساعت', ''],
+    const todayKey = J.key(S.today.jy, S.today.jm, S.today.jd);
+    const sum = (k) => rows.reduce((s, p) => s + (p[k] || 0), 0);
+    view.innerHTML = '<div class="card"><div class="card-head"><h2>پروژه‌ها و قراردادها</h2><span class="spacer"></span><button class="btn" data-add>+ پروژه جدید</button></div>' +
+      table(['کد', 'عنوان', 'وضعیت', 'تاریخ قرارداد', 'پایان', 'مبلغ قرارداد', 'اقساط', 'شرایط پرداخت', 'بودجه اختصاصی', 'کل ساعت', ''],
         rows.map((p) => ['<span class="num">' + esc(p.code) + '</span>', esc(p.title), badge(p.status, PROJECT_STATUS[p.status]), dateFa(p.start_date || '—'), dateFa(p.end_date || '—'),
-          money(p.contract_amount), money(p.budget_amount), faHours(p.total_hours), '<button class="btn light sm" data-edit="' + p.id + '">ویرایش</button>']),
-        { empty: 'هنوز پروژه‌ای ثبت نشده است. با دکمه «پروژه جدید» شروع کنید.' }) +
-      '<p class="hint">پروژه‌ها حذف نمی‌شوند تا سوابقشان حفظ شود. پروژه تمام‌شده را «پایان‌یافته» کنید تا از فرم کارشناسان و حسابدار حذف شود.</p></div>';
+          money(p.contract_amount), p.installments ? fa(p.installments) : '—', '<span class="small muted terms">' + esc(p.payment_terms || '—') + '</span>',
+          money(p.budget_amount), faHours(p.total_hours), '<button class="btn light sm" data-edit="' + p.id + '">ویرایش</button>']),
+        { foot: ['جمع', '', '', '', '', money(sum('contract_amount')), '', '', money(sum('budget_amount')), faHours(sum('total_hours')), ''],
+          empty: 'هنوز پروژه‌ای ثبت نشده است. با دکمه «پروژه جدید» شروع کنید.' }) +
+      '<p class="hint">پروژه‌ها حذف نمی‌شوند تا سوابقشان حفظ شود. پروژه تمام‌شده را «پایان‌یافته» کنید تا از فرم کارشناسان و حسابدار حذف شود. «مانده دریافت» هر قرارداد در تب «بودجه پروژه‌ها» است.</p></div>';
+    const dateField = (name, label, value, required) => '<label class="field"><span>' + esc(label) + '</span><input name="' + name + '" class="ltr" inputmode="numeric" placeholder="1405/06/20"' +
+      (required ? ' required' : '') + ' value="' + esc(value || '') + '"></label>';
     const fields = (p) => '<label class="field"><span>عنوان پروژه</span><input name="title" required maxlength="150" value="' + esc(p ? p.title : '') + '"></label>' +
       (p ? '<label class="field"><span>وضعیت</span><select name="status">' + options(Object.entries(PROJECT_STATUS), p.status) + '</select></label>' : '') +
-      moneyField('contract_amount', 'مبلغ قرارداد (تومان)', p && p.contract_amount) + moneyField('budget_amount', 'بودجه اختصاصی پروژه (تومان)', p && p.budget_amount);
+      '<div class="row">' + dateField('start_date', 'تاریخ قرارداد', p ? p.start_date : todayKey, true) + dateField('end_date', 'تاریخ پایان قرارداد (اختیاری)', p ? p.end_date : '', false) + '</div>' +
+      moneyField('contract_amount', 'مبلغ قرارداد (تومان)', p && p.contract_amount) +
+      '<label class="field"><span>تعداد اقساط</span><input name="installments" class="ltr" inputmode="numeric" maxlength="3" value="' + esc(p && p.installments ? p.installments : '') + '" placeholder="1"></label>' +
+      '<label class="field"><span>شرایط پرداخت</span><textarea name="payment_terms" maxlength="500" placeholder="مثلاً: سه قسط ماهانه، واریز روز ۵ هر ماه">' + esc(p ? p.payment_terms : '') + '</textarea></label>' +
+      moneyField('budget_amount', 'بودجه اختصاصی پروژه (تومان)', p && p.budget_amount);
     const payload = (form) => ({ title: form.title.value, status: form.status ? form.status.value : undefined,
-      contract_amount: parseMoney(form.contract_amount.value) || 0, budget_amount: parseMoney(form.budget_amount.value) || 0 });
+      start_date: toEn(form.start_date.value), end_date: toEn(form.end_date.value),
+      contract_amount: parseMoney(form.contract_amount.value) || 0, budget_amount: parseMoney(form.budget_amount.value) || 0,
+      installments: parseMoney(form.installments.value) || 0, payment_terms: form.payment_terms.value });
     $('[data-add]', view).onclick = () => modal('پروژه جدید', fields(null), {
       onSubmit: async (form) => { const r = await api('POST', '/api/admin/projects', payload(form)); toast('پروژه با کد ' + r.code + ' ساخته شد.', 'ok'); await viewProjects(view); }
     });
