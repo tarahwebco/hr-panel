@@ -210,3 +210,4 @@ td.empty { text-align: center; color: var(--muted); padding: 1.5rem; }
 body.busy .busy-bar { opacity: 1; }
 body.busy .btn:not(.light) { cursor: progress; }
 @keyframes busy { from { right: -40%; } to { right: 100%; } }
+.terms { display: inline-block; min-width: 180px; max-width: 320px; white-space: normal; line-height: 1.5; }
