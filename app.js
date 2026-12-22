@@ -12,11 +12,11 @@
   const INC_KINDS = { contract: 'عمومی (قرارداد)', project: 'اختصاصی پروژه' };
 
   const TABS = {
-    employee: [['worklog', 'ثبت کارکرد']],
-    accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من'], ['worklog', 'ثبت کارکرد']],
+    employee: [['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
+    accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من'], ['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
     admin: [['dashboard', 'داشبورد'], ['approvals', 'تایید رکوردها'], ['worklogs', 'گزارش کارکرد'], ['salary', 'حقوق'],
       ['finance', 'گزارش مالی'], ['budget', 'بودجه پروژه‌ها'], ['entry', 'ثبت هزینه/درآمد'], ['projects', 'پروژه‌ها'],
-      ['users', 'کاربران'], ['settings', 'تنظیمات']]
+      ['users', 'کاربران'], ['assignments', 'امور محوله'], ['settings', 'تنظیمات']]
   };
 
   /* ===================== ابزارها ===================== */
@@ -272,6 +272,7 @@
     window.onhashchange = route;
     route();
     if (S.me.role === 'admin') refreshPendingBadge();
+    refreshAssignmentsBadge();
   }
 
   function route() {
@@ -286,6 +287,17 @@
     view.innerHTML = '<div class="boot">در حال بارگذاری...</div>';
     const fn = VIEWS[tab];
     Promise.resolve(fn(view)).catch((err) => { view.innerHTML = '<div class="card"><div class="status-line bad">' + esc(err.message) + '</div></div>'; });
+  }
+
+  async function refreshAssignmentsBadge() {
+    if (S.me.role === 'admin') return; // مدیر خودش محول می‌کند؛ نشان لازم ندارد
+    try {
+      const c = await api('GET', '/api/assignments/count');
+      const a = $('.tabs a[data-tab=assignments]');
+      if (!a) return;
+      const old = $('.badge', a); if (old) old.remove();
+      if (c.unseen) a.insertAdjacentHTML('beforeend', ' <span class="badge count">' + fa(c.unseen) + '</span>');
+    } catch (_) { /* ignore */ }
   }
 
   async function refreshPendingBadge() {
@@ -805,6 +817,103 @@
 
   /* ===================== نقشه صفحه‌ها ===================== */
 
+  /* ===================== امور محوله ===================== */
+
+  const ASSIGN_URGENCY = { high: 'فوری', medium: 'عادی', low: 'کم' };
+  const ASSIGN_STATUS = { new: 'جدید', seen: 'دیده شد', in_progress: 'در حال انجام', done: 'انجام شد', cancelled: 'لغو شد' };
+  const urgCls = (u) => u === 'high' ? 'bad' : u === 'low' ? 'neutral' : 'warn';
+  const statusCls = (s) => s === 'done' ? 'ok' : s === 'in_progress' ? 'info' : s === 'new' ? 'warn' : 'neutral';
+
+  async function viewAssignments(view) {
+    if (S.me.role === 'admin') return viewAssignmentsAdmin(view);
+    return viewAssignmentsWorker(view);
+  }
+
+  async function viewAssignmentsWorker(view) {
+    const list = await api('GET', '/api/assignments');
+    const open = list.filter((a) => a.status !== 'done');
+    const done = list.filter((a) => a.status === 'done');
+    const card = (a) => {
+      const overdue = a.due_date && a.status !== 'done' && a.due_date < J.key(S.today.jy, S.today.jm, S.today.jd);
+      return '<div class="assign-card ' + urgCls(a.urgency) + '">' +
+        '<div class="assign-top">' + badge(urgCls(a.urgency), ASSIGN_URGENCY[a.urgency]) + badge(statusCls(a.status), ASSIGN_STATUS[a.status]) +
+        (a.due_date ? badge(overdue ? 'bad' : 'neutral', 'مهلت: ' + faDigits(a.due_date) + (overdue ? ' (گذشته)' : '')) : '') +
+        '<span class="spacer"></span><span class="small muted">از: ' + esc(a.created_by) + '</span></div>' +
+        '<div class="assign-title">' + esc(a.title) + '</div>' +
+        (a.description ? '<div class="assign-desc">' + esc(a.description).replace(/\n/g, '<br>') + '</div>' : '') +
+        (a.source ? '<div class="small muted">مرجع: ' + esc(a.source) + '</div>' : '') +
+        (a.status === 'done' ? '<div class="small ok">انجام شد' + (a.done_at ? ' — ' + faDigits(a.done_at) : '') + (a.done_note ? ' | ' + esc(a.done_note) : '') + '</div>' :
+          '<div class="actions">' +
+          (a.status === 'new' || a.status === 'seen' ? '<button class="btn light sm" data-start="' + a.id + '">شروع کردم</button>' : '') +
+          '<button class="btn sm" data-done="' + a.id + '">✔ انجام شد</button></div>') +
+        '</div>';
+    };
+    view.innerHTML = '<div class="card"><div class="card-head"><h2>امور محوله</h2><span class="spacer"></span>' +
+      '<span class="badge neutral">' + fa(open.length) + ' کار باز</span></div>' +
+      '<div class="muted small mb6">کارهایی که مدیر به شما سپرده است. وقتی کاری را شروع یا تمام کردید، وضعیتش را همین‌جا ثبت کنید.</div>' +
+      (open.length ? open.map(card).join('') : '<div class="status-line ok">الان کار بازی ندارید 👌</div>') +
+      (done.length ? '<h3 class="mt1">انجام‌شده‌ها</h3>' + done.map(card).join('') : '') + '</div>';
+
+    // «دیده شد» را خودکار برای کارهای جدید ثبت کن
+    const unseen = open.filter((a) => a.status === 'new').map((a) => a.id);
+    if (unseen.length) { Promise.all(unseen.map((id) => api('POST', '/api/assignments/' + id + '/status', { status: 'seen' }).catch(() => 0))).then(refreshAssignmentsBadge); }
+
+    view.onclick = async (e) => {
+      const st = e.target.closest('[data-start]');
+      if (st) return guard(st, async () => { await api('POST', '/api/assignments/' + st.dataset.start + '/status', { status: 'in_progress' }); await viewAssignmentsWorker(view); refreshAssignmentsBadge(); });
+      const dn = e.target.closest('[data-done]');
+      if (dn) {
+        modal('ثبت انجام کار', '<label>توضیح (اختیاری)<textarea name="note" rows="3" placeholder="چه کاری انجام شد؟"></textarea></label>',
+          { submitText: 'ثبت انجام', onSubmit: async (form) => { await api('POST', '/api/assignments/' + dn.dataset.done + '/status', { status: 'done', note: $('[name=note]', form).value }); toast('ثبت شد', 'ok'); await viewAssignmentsWorker(view); refreshAssignmentsBadge(); } });
+      }
+    };
+  }
+
+  async function viewAssignmentsAdmin(view) {
+    const [list, users] = await Promise.all([api('GET', '/api/admin/assignments'), api('GET', '/api/admin/users')]);
+    const workers = users.filter((u) => u.active && (u.role === 'employee' || u.role === 'accountant'));
+    const open = list.filter((a) => a.status !== 'done' && a.status !== 'cancelled');
+    const rows = (arr) => arr.map((a) => [
+      badge(urgCls(a.urgency), ASSIGN_URGENCY[a.urgency]),
+      esc(a.assignee), '<b>' + esc(a.title) + '</b>' + (a.description ? '<div class="small muted">' + esc(a.description).slice(0, 120) + '</div>' : ''),
+      a.due_date ? dateFa(a.due_date) : '—', badge(statusCls(a.status), ASSIGN_STATUS[a.status]),
+      a.status === 'done' ? (a.done_note ? esc(a.done_note) : '✔') : '<button class="btn light sm" data-cancel="' + a.id + '">لغو</button>'
+    ]);
+    view.innerHTML = '<div class="card"><div class="card-head"><h2>محول کردن کار به کارشناس</h2><span class="spacer"></span>' +
+      '<button class="btn" data-new>+ کار جدید</button></div>' +
+      '<div class="muted small mb6">کار و اطلاعاتی را که کارشناس لازم دارد این‌جا به او بسپارید؛ در پنل خودش با فوریت و مهلت می‌بیند.</div>' +
+      '<h3>کارهای باز</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', ''], rows(open), { empty: 'کار باز محول‌شده‌ای نیست.' }) +
+      '<h3 class="mt1">همه‌ی کارها</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', ''], rows(list), { empty: 'هنوز کاری محول نشده.', tall: true }) + '</div>';
+
+    const openForm = (preset) => {
+      preset = preset || {};
+      const mform = modal('کار جدید برای کارشناس', assignFormHtml(workers, preset), { wide: true, submitText: 'محول کن', onSubmit: async (form) => {
+        const d = readDateInput(form, 'due');
+        await api('POST', '/api/admin/assignments', {
+          user_id: $('[name=user_id]', form).value, title: $('[name=title]', form).value, description: $('[name=description]', form).value,
+          urgency: $('[name=urgency]', form).value, due_date: $('[data-usedue]', form).checked ? J.key(d.jy, d.jm, d.jd) : '', source: preset.source || ''
+        });
+        toast('کار محول شد', 'ok'); await viewAssignmentsAdmin(view);
+      } });
+      const chk = $('[data-usedue]', mform), wrap = $('[data-duewrap]', mform);
+      if (chk && wrap) chk.onchange = () => { wrap.classList.toggle('hidden', !chk.checked); };
+    };
+    $('[data-new]', view).onclick = () => openForm();
+    view.querySelectorAll('[data-cancel]').forEach((b) => b.onclick = () => guard(b, async () => {
+      if (!await confirmBox('لغو کار', 'این کار محول‌شده لغو شود؟', 'لغو کار')) return;
+      await api('PUT', '/api/admin/assignments/' + b.dataset.cancel, { status: 'cancelled' }); await viewAssignmentsAdmin(view);
+    }));
+  }
+
+  function assignFormHtml(workers, preset) {
+    return '<label>کارشناس<select name="user_id" required>' + options(workers.map((u) => [u.id, u.full_name + ' (' + ROLE[u.role] + ')']), preset.user_id, { blank: 'انتخاب کنید' }) + '</select></label>' +
+      '<label>عنوان کار<input name="title" required maxlength="200" value="' + esc(preset.title || '') + '"></label>' +
+      '<label>شرح کار و اطلاعات لازم<textarea name="description" rows="5">' + esc(preset.description || '') + '</textarea></label>' +
+      '<label>فوریت<select name="urgency">' + options([['high', 'فوری'], ['medium', 'عادی'], ['low', 'کم']], preset.urgency || 'medium') + '</select></label>' +
+      '<label class="check"><input type="checkbox" data-usedue> مهلت انجام دارد</label>' +
+      '<div data-duewrap class="hidden">' + dateInput('due', S.today) + '</div>';
+  }
+
   const VIEWS = {
     worklog: viewWorklog,
     expense: (v) => expenseForm(v),
@@ -819,6 +928,7 @@
     entry: viewEntry,
     projects: viewProjects,
     users: viewUsers,
+    assignments: viewAssignments,
     settings: viewSettings
   };
 
