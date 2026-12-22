@@ -268,3 +268,7 @@ h3.sh { font-size: .9rem; color: var(--muted); margin: .8rem 0 .2rem; }
   .todo { flex-direction: column; align-items: stretch; }
   .todo-a { justify-content: flex-end; }
 }
+.attach { display: inline-flex; align-items: center; gap: .4rem; cursor: pointer; color: var(--primary); font-weight: 600; font-size: .88rem; }
+.attach input { display: none; }
+.attach span { border: 1px dashed #b9c7e4; border-radius: 9px; padding: .3rem .8rem; background: #f7faff; }
+.files-list { margin-top: .25rem; }
