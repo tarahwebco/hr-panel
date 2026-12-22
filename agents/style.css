@@ -233,3 +233,38 @@ body.busy .busy-bar { background: linear-gradient(90deg, transparent, var(--prim
   .topbar { padding: .7rem 1rem; }
 }
 .grid > .card + .card, .grid > .card { margin-top: 0; }
+
+/* ---------- نمای خلوت (تیتروار) ---------- */
+.hello { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; margin-bottom: 1rem; }
+.hello b { font-size: 1.05rem; }
+.chip.warn { background: var(--warn-soft); border-color: #f2d19c; color: var(--warn); font-weight: 600; }
+.chip.bad { background: var(--bad-soft); border-color: #f5c2bd; color: var(--bad); font-weight: 600; }
+a.chip { text-decoration: none; }
+.todo { display: flex; gap: .8rem; align-items: center; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+.todo:last-child { border-bottom: 0; }
+.todo-main { flex: 1; min-width: 0; }
+.todo-t { margin-bottom: .15rem; }
+.todo-a { display: flex; gap: .35rem; flex: none; }
+.dec { color: var(--warn); }
+.item .sum { grid-column: 2 / 4; font-size: .84rem; color: #3d4a5c; }
+ul.tl { margin: .3rem 0 .4rem; padding-inline-start: 1.2rem; }
+ul.tl li { margin: .15rem 0; }
+ul.tl.dec li { color: var(--warn); }
+details.more > summary { cursor: pointer; color: var(--primary); font-weight: 600; font-size: .88rem; list-style: none; }
+details.more > summary::before { content: '▸ '; }
+details.more[open] > summary::before { content: '▾ '; }
+details.more > summary::-webkit-details-marker { display: none; }
+.summary-card .verdict { font-weight: 700; margin-bottom: .4rem; }
+.summary-card .verdict.ok { color: var(--ok); }
+.summary-card .verdict.warn { color: var(--warn); }
+.summary-card .lead { font-size: 1rem; margin: .2rem 0 .6rem; }
+h3.sh { font-size: .9rem; color: var(--muted); margin: .8rem 0 .2rem; }
+.rep-grid { grid-template-columns: 260px 1fr; }
+.rep-list { max-height: 75vh; overflow: auto; }
+.rep-link { display: block; padding: .35rem .5rem; border-radius: 8px; }
+.rep-link.on { background: var(--primary-soft); font-weight: 600; }
+@media (max-width: 860px) {
+  .rep-grid { grid-template-columns: 1fr; }
+  .todo { flex-direction: column; align-items: stretch; }
+  .todo-a { justify-content: flex-end; }
+}

@@ -236,6 +236,7 @@
       const projIssue = D.issues.find((i) => i.kind === 'project' && i.project === slug);
       return { slug, title, status, overall, closed, issue: projIssue ? projIssue.n : 0 };
     }));
+    await loadSummaries();
     D.loadedAt = Date.now();
   }
   const projName = (slug) => { const p = D.projects.find((x) => x.slug === slug); return p ? p.title : (slug || '—'); };
@@ -300,6 +301,74 @@
     return out;
   }
 
+  /* ===================== خلاصه‌سازی (تیتروار) ===================== */
+  const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+(?:\[([ xX])\]\s*)?(.+)$/;
+  const isHead = (l) => /^\s*#{1,6}\s+/.test(l) || /^\s*\*\*[^*]{2,60}\*\*\s*:?\s*$/.test(l) || /^\s*[^-*•\d\s|<>][^|]{1,50}:\s*$/.test(l);
+  const headText = (l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/\*\*/g, '').replace(/:\s*$/, '').trim();
+  function stripDetails(t) { return String(t || '').replace(/<details>[\s\S]*?<\/details>/gi, '').replace(/<!--[\s\S]*?-->/g, ''); }
+  // نکته‌های فهرستی زیر اولین تیتری که با re جور است
+  function bulletsUnder(text, re, max) {
+    const lines = stripDetails(text).split('\n');
+    let on = false; const out = [];
+    for (const l of lines) {
+      if (isHead(l)) { if (on && out.length) break; on = re.test(headText(l)); continue; }
+      const inl = l.match(/^\s*\*\*([^*]+)\*\*\s*:?\s*(.*)$/);
+      if (inl && inl[2] && !BULLET.test(l)) { if (on && out.length) break; on = re.test(inl[1]); if (on) out.push(inl[2].trim()); continue; }
+      if (!on) continue;
+      const m = l.match(BULLET);
+      if (m) out.push(m[2].trim());
+      else if (l.trim() && !out.length && !/^\s*\|/.test(l)) out.push(l.trim());
+    }
+    return out.filter(Boolean).slice(0, max || 99);
+  }
+  function firstBullets(text, max) {
+    return stripDetails(text).split('\n').map((l) => l.match(BULLET)).filter(Boolean).map((m) => m[2].trim()).slice(0, max || 3);
+  }
+  function parseQC(body) {
+    if (!body) return null;
+    const b = String(body);
+    const verdict = /⚠️|نیاز به نظر/.test(b.slice(0, 120)) ? 'warn' : /✅/.test(b.slice(0, 80)) ? 'ok' : '';
+    const sm = b.match(/\*\*خلاصه:?\*\*\s*:?\s*(.+)/);
+    let points = bulletsUnder(b, /باید بدانید/, 3);
+    let decisions = bulletsUnder(b, /تصمیم شما|تصمیم‌های لازم/, 4);
+    if (!points.length) points = bulletsUnder(b, /نکات|نکته/, 3);
+    if (!points.length) points = firstBullets(b, 3);
+    if (!decisions.length) decisions = points.filter((x) => /تصمیم|با شما|اعلام کنید|لطفاً|تأیید شما/.test(x)).slice(0, 3);
+    const summary = sm ? sm[1].replace(/\*\*/g, '').trim() : (firstBullets(b, 1)[0] || '');
+    return { verdict, summary, points, decisions };
+  }
+  function fileSummary(text) {
+    return { points: bulletsUnder(text, /خلاصه برای صاحب شرکت|خلاصه‌ی اجرایی|^خلاصه$/, 5), decisions: bulletsUnder(text, /تصمیم‌های لازم|نیاز به تصمیم/, 5) };
+  }
+  function reportSummary(body) {
+    return {
+      summary: bulletsUnder(body, /^خلاصه/, 3),
+      todo: bulletsUnder(body, /کارهای امروز شما|نیاز به تصمیم/, 8),
+      projects: bulletsUnder(body, /^پروژه‌ها$/, 12)
+    };
+  }
+  const ul = (arr, cls) => arr && arr.length ? '<ul class="tl ' + (cls || '') + '">' + arr.map((x) => '<li>' + inline(x) + '</li>').join('') + '</ul>' : '';
+  async function loadSummaries() {
+    const openPRs = D.pulls.filter((p) => p.state === 'open');
+    const blocked = D.issues.filter((i) => i.state === 'open' && i.blocked);
+    await Promise.all([
+      ...openPRs.map(async (p) => {
+        try {
+          const c = await gh(R('/issues/' + p.n + '/comments?per_page=100'));
+          const qc = c.filter((x) => /بررسی مدیر/.test(x.body || '')).pop();
+          p.qc = qc ? parseQC(qc.body) : null;
+        } catch (_) { /* ignore */ }
+      }),
+      ...blocked.map(async (i) => {
+        try {
+          const c = await gh(R('/issues/' + i.n + '/comments?per_page=100'));
+          const last = c.filter((x) => /\[bot\]$/.test(x.user.login) || x.user.type === 'Bot').pop();
+          if (last) { const pts = firstBullets(last.body, 2); i.question = pts.length ? pts : [stripDetails(last.body).split('\n').find((l) => l.trim()) || '']; }
+        } catch (_) { /* ignore */ }
+      })
+    ]);
+  }
+
   /* ===================== مسیریابی ===================== */
   function parseHash() {
     const h = location.hash.replace(/^#\/?/, '');
@@ -358,43 +427,42 @@
   function viewDashboard(V) {
     setTitle('داشبورد');
     const aw = awaiting();
+    const blocked = D.issues.filter((i) => i.state === 'open' && i.blocked);
+    const soon = addDaysKey(todayKey(), 2);
+    const humanDue = D.issues.filter((i) => i.state === 'open' && i.human && i.deadline && dlFa(i.deadline).replace(/[۰-۹]/g, (d) => '۰۱۲۳۴۵۶۷۸۹'.indexOf(d)) <= soon)
+      .sort((a, b) => (a.deadline < b.deadline ? -1 : 1));
     const live = liveRuns();
-    const tasks = D.issues.filter((i) => i.kind === 'task');
-    const blocked = tasks.filter((i) => i.state === 'open' && i.blocked);
-    const humanOpen = tasks.filter((i) => i.state === 'open' && i.human);
-    const weekAgo = addDaysKey(todayKey(), -7);
-    const approvedWeek = D.pulls.filter((p) => p.merged && jkey(p.merged) >= weekAgo);
-    const kpi = (label, value, href, attn) => '<a class="card kpi' + (attn ? ' attn' : '') + '" href="' + href + '"><span class="label">' + label + '</span><span class="value num">' + faD(value) + '</span></a>';
-    let h = '<div class="grid g5">' +
-      kpi('منتظر تأیید شما', aw.length, '#/outputs?status=awaiting', aw.length > 0) +
-      kpi('ایجنت‌های در حال کار', live.length, '#/activity') +
-      kpi('کارهای گیرکرده', blocked.length, '#/tasks?state=blocked', blocked.length > 0) +
-      kpi('کارهای انسانی باز', humanOpen.length, '#/tasks?role=human&state=open') +
-      kpi('تأییدشده در ۷ روز اخیر', approvedWeek.length, '#/outputs?status=approved&preset=7d') + '</div>';
+    const t = J.today();
+    let h = '<div class="hello"><b>امروز ' + faD(t.jd) + ' ' + J.MONTHS[t.jm - 1] + ' ' + faD(t.jy) + '</b><span class="chips">' +
+      '<a class="chip' + (aw.length ? ' warn' : '') + '" href="#/outputs?status=awaiting">' + faD(aw.length) + ' منتظر تأیید</a>' +
+      '<a class="chip' + (blocked.length ? ' bad' : '') + '" href="#/tasks?state=blocked">' + faD(blocked.length) + ' سؤال بی‌جواب</a>' +
+      '<a class="chip" href="#/tasks?role=human&state=open">' + faD(humanDue.length) + ' کار انسانی نزدیک ددلاین</a>' +
+      '<a class="chip" href="#/activity">' + (live.length ? '● ' + faD(live.length) + ' ایجنت در حال کار' : 'ایجنت‌ها آماده‌اند') + '</a></span></div>';
 
-    h += '<div class="grid g2 mt"><div class="card"><h2>⏳ منتظر تأیید شما<span class="spacer"></span><a class="small" href="#/outputs?status=awaiting">همه</a></h2>' +
-      (aw.length ? '<div class="list">' + aw.slice(0, 8).map(outputItem).join('') + '</div>' : '<div class="empty">کاری منتظر تأیید نیست 👌</div>') + '</div>';
+    h += '<div class="card"><h2>📌 کارهای امروز شما</h2>';
+    const todo = [];
+    aw.forEach((p) => todo.push('<div class="todo"><div class="todo-main"><div class="todo-t">' + badge('b-warn', 'تأیید') + ' <b>' + esc(cleanTitle(p.title)) + '</b> <span class="muted small">· ' + esc(projName(p.project)) + '</span></div>' +
+      (p.qc && p.qc.summary ? '<div class="small">' + inline(p.qc.summary) + '</div>' : '') +
+      (p.qc && p.qc.decisions.length && !/^ندارد/.test(p.qc.decisions[0]) ? '<div class="small dec">تصمیم شما: ' + p.qc.decisions.slice(0, 2).map(inline).join(' · ') + '</div>' : '') +
+      '</div><div class="todo-a"><button class="btn sm ok" data-approve="' + p.n + '">تأیید</button><button class="btn sm" data-open="' + p.n + '">مشاهده</button></div></div>'));
+    blocked.forEach((i) => todo.push('<div class="todo"><div class="todo-main"><div class="todo-t">' + badge('b-bad', 'جواب لازم') + ' <b>' + esc(cleanTitle(i.title)) + '</b> <span class="muted small">· ' + esc(projName(i.project)) + '</span></div>' +
+      (i.question ? '<div class="small">' + i.question.map(inline).join(' · ') + '</div>' : '') + '</div><div class="todo-a"><button class="btn sm primary" data-open="' + i.n + '">جواب</button></div></div>'));
+    humanDue.slice(0, 6).forEach((i) => todo.push('<div class="todo"><div class="todo-main"><div class="todo-t">' + badge('', 'کار انسانی') + ' <b>' + esc(cleanTitle(i.title)) + '</b> <span class="muted small">· ' + esc(TEAM[i.team] || 'انسانی') + '</span></div>' +
+      '<div class="small">ددلاین: <span class="num">' + dlFa(i.deadline) + '</span></div></div><div class="todo-a"><button class="btn sm" data-open="' + i.n + '">باز کردن</button></div></div>'));
+    h += todo.length ? todo.join('') : '<div class="empty">امروز کاری از شما لازم نیست ✓</div>';
+    h += '</div>';
 
-    h += '<div class="card"><h2>⛔ نیاز به پاسخ شما<span class="spacer"></span><a class="small" href="#/tasks?state=blocked">همه</a></h2>';
-    const needs = D.issues.filter((i) => i.state === 'open' && i.blocked).slice(0, 8);
-    h += needs.length ? '<div class="list">' + needs.map(taskItem).join('') + '</div>' : '<div class="empty">سؤال بی‌پاسخی نیست</div>';
-    h += '</div></div>';
-
-    h += '<div class="card mt"><h2>ایجنت‌ها<span class="spacer"></span><a class="small" href="#/agents">جزئیات</a></h2><div class="grid g5">' +
-      RUNNABLE.map((a) => {
-        const outs = D.pulls.filter((p) => p.agent === a);
-        const run = live.filter((r) => r.agent === a).length;
-        return '<a class="card agent-card" href="#/outputs?agent=' + a + '" style="box-shadow:none"><div class="head"><div class="avatar" style="background:' + AGENTS[a].color + '">' + AGENTS[a].short + '</div><div><div class="name">' + AGENTS[a].name + '</div>' +
-          (run ? '<div class="live">● در حال کار (' + faD(run) + ')</div>' : '<div class="small muted">آماده</div>') + '</div></div>' +
-          '<div class="small muted">' + faD(outs.length) + ' خروجی · ' + faD(outs.filter((p) => p.status === 'awaiting').length) + ' منتظر تأیید</div></a>';
-      }).join('') + '</div></div>';
-
-    h += '<div class="grid g2 mt"><div class="card"><h2>پروژه‌های فعال<span class="spacer"></span><a class="small" href="#/projects">همه</a></h2>' +
-      (activeProjects().length ? activeProjects().map(projectRow).join('') : '<div class="empty">پروژه‌ی فعالی نیست</div>') + '</div>';
     const rep = D.issues.filter((i) => i.kind === 'report').sort((a, b) => b.n - a.n)[0];
-    h += '<div class="card"><h2>آخرین گزارش مدیر<span class="spacer"></span><a class="small" href="#/reports">همه‌ی گزارش‌ها</a></h2>' +
-      (rep ? '<div class="small muted">' + esc(rep.title) + ' · ' + jdt(rep.created) + '</div><div class="md" style="max-height:420px;overflow:auto">' + md(rep.body) + '</div>' : '<div class="empty">هنوز گزارشی نیست</div>') + '</div></div>';
+    h += '<div class="grid g2 mt"><div class="card"><h2>🗒 خلاصه‌ی امروز مدیر<span class="spacer"></span><a class="small" href="#/reports">همه‌ی گزارش‌ها</a></h2>';
+    if (rep) {
+      const rs = reportSummary(rep.body);
+      h += (rs.summary.length ? ul(rs.summary) : '<div class="small muted">' + esc(rep.title) + '</div>') +
+        '<details class="more"><summary>نمایش گزارش کامل</summary><div class="md">' + md(rep.body) + '</div></details>';
+    } else h += '<div class="empty">هنوز گزارشی نیست</div>';
+    h += '</div><div class="card"><h2>📁 پروژه‌ها<span class="spacer"></span><a class="small" href="#/projects">همه</a></h2>' +
+      (activeProjects().length ? activeProjects().map(projectRow).join('') : '<div class="empty">پروژه‌ی فعالی نیست</div>') + '</div></div>';
     V.innerHTML = h;
+    $$('[data-approve]', V).forEach((b) => b.onclick = () => { const p = D.pulls.find((x) => x.n === +b.dataset.approve); if (p) approveModal(p); });
   }
 
   function projectStats(slug) {
@@ -421,6 +489,7 @@
     const st = PR_STATUS[p.status];
     return '<div class="item" data-open="' + p.n + '"><span class="agent-dot" style="background:' + (AGENTS[p.agent] ? AGENTS[p.agent].color : '#98a2b3') + '"></span>' +
       '<div class="title">' + esc(cleanTitle(p.title)) + '</div><div class="side-r">' + badge(st[1], st[0]) + '</div>' +
+      (p.qc && p.qc.summary ? '<div class="sum">' + inline(p.qc.summary) + '</div>' : '') +
       '<div class="meta"><span>' + agentTag(p.agent) + '</span><span>📁 ' + esc(projName(p.project)) + '</span><span class="num">#' + faD(p.n) + '</span>' +
       '<span>تحویل: ' + jdate(p.created) + '</span>' + (p.merged ? '<span>تأیید: ' + jdate(p.merged) + '</span>' : '') + '<span>' + esc(ago(p.updated)) + '</span></div></div>';
   }
@@ -648,9 +717,18 @@
     const reps = D.issues.filter((i) => i.kind === 'report').sort((a, b) => b.n - a.n);
     const sel = q.r ? +q.r : (reps[0] && reps[0].n);
     const cur = reps.find((r) => r.n === sel);
-    V.innerHTML = '<div class="grid" style="grid-template-columns:280px 1fr"><div class="card" style="max-height:75vh;overflow:auto"><h2>همه‌ی گزارش‌ها</h2>' +
-      (reps.length ? reps.map((r) => '<a href="#/reports?r=' + r.n + '" style="display:block;padding:.35rem .5rem;border-radius:8px;' + (r.n === sel ? 'background:var(--primary-soft);font-weight:600' : '') + '">' + esc(r.title.replace('گزارش', '').trim() || r.title) + (/هفتگی/.test(r.title + r.body.slice(0, 200)) ? ' ' + badge('b-violet', 'هفتگی') : '') + '</a>').join('') : '<div class="empty">هنوز گزارشی نیست</div>') +
-      '</div><div class="card">' + (cur ? '<h2>' + esc(cur.title) + '<span class="spacer"></span><span class="small muted">' + jdt(cur.created) + '</span></h2><div class="md">' + md(cur.body) + '</div>' : '<div class="empty">گزارشی انتخاب نشده</div>') + '</div></div>';
+    let main = '<div class="empty">گزارشی انتخاب نشده</div>';
+    if (cur) {
+      const rs = reportSummary(cur.body);
+      main = '<h2>' + esc(cur.title) + '<span class="spacer"></span><span class="small muted">' + jdt(cur.created) + '</span></h2>' +
+        (rs.summary.length ? '<h3 class="sh">خلاصه</h3>' + ul(rs.summary) : '') +
+        (rs.todo.length ? '<h3 class="sh">کارهای شما</h3>' + ul(rs.todo) : '') +
+        (rs.projects.length ? '<h3 class="sh">پروژه‌ها</h3>' + ul(rs.projects) : '') +
+        '<details class="more"' + (rs.summary.length || rs.todo.length ? '' : ' open') + '><summary>نمایش گزارش کامل</summary><div class="md">' + md(cur.body) + '</div></details>';
+    }
+    V.innerHTML = '<div class="grid rep-grid"><div class="card rep-list"><h2>همه‌ی گزارش‌ها</h2>' +
+      (reps.length ? reps.map((r) => '<a href="#/reports?r=' + r.n + '" class="rep-link' + (r.n === sel ? ' on' : '') + '">' + esc(r.title.replace('گزارش', '').trim() || r.title) + (/هفتگی/.test(r.title + r.body.slice(0, 200)) ? ' ' + badge('b-violet', 'هفتگی') : '') + '</a>').join('') : '<div class="empty">هنوز گزارشی نیست</div>') +
+      '</div><div class="card">' + main + '</div></div>';
   }
 
   /* ===================== درخواست جدید ===================== */
@@ -760,51 +838,66 @@
   async function openOutput(p) {
     const st = PR_STATUS[p.status];
     const head = '<div style="display:flex;gap:.5rem;align-items:flex-start"><div style="flex:1"><h3>' + esc(cleanTitle(p.title)) + '</h3>' +
-      '<div class="chips">' + badge(st[1], st[0]) + badge('', AGENTS[p.agent] ? AGENTS[p.agent].name : '—') + badge('', projName(p.project)) + '<span class="small muted num">#' + faD(p.n) + ' · تحویل ' + faD(jkey(p.created)) + (p.merged ? ' · تأیید ' + faD(jkey(p.merged)) : '') + '</span></div></div>' +
+      '<div class="chips">' + badge(st[1], st[0]) + badge('', AGENTS[p.agent] ? AGENTS[p.agent].name : '—') + badge('', projName(p.project)) + '<span class="small muted num">#' + faD(p.n) + ' · ' + faD(jkey(p.created)) + '</span></div></div>' +
       '<button class="btn sm" data-close>✕</button></div>' +
-      '<div class="actions">' + (p.state === 'open' ? '<button class="btn ok" id="a-merge">✔ تأیید و Merge</button><button class="btn warn" id="a-fix">✎ درخواست اصلاح</button>' : '') +
-      (p.issue ? '<a class="btn" href="#/item/' + p.issue + '">کار مربوط (#' + faD(p.issue) + ')</a>' : '') +
-      '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">در GitHub</a></div>';
-    drawer(head, '<div class="empty">در حال دریافت خروجی...</div>');
-    bindOutputActions(p);
+      '<div class="actions">' + (p.state === 'open' ? '<button class="btn ok" id="a-merge">✔ تأیید</button><button class="btn warn" id="a-fix">✎ درخواست اصلاح</button>' : '') +
+      '<a class="btn" href="' + esc(p.url) + '" target="_blank" rel="noopener noreferrer">GitHub</a></div>';
+    drawer(head, '<div class="empty">در حال دریافت...</div>');
+    const m = $('#a-merge'), f = $('#a-fix');
+    if (m) m.onclick = () => approveModal(p);
+    if (f) f.onclick = () => fixModal(p);
     try {
       const [files, comments] = await Promise.all([gh(R('/pulls/' + p.n + '/files?per_page=100')), gh(R('/issues/' + p.n + '/comments?per_page=100'))]);
-      const shown = files.filter((f) => f.status !== 'removed');
-      const qc = comments.filter((c) => /بررسی مدیر/.test(c.body || '')).pop();
-      let body = '';
-      if (qc) body += '<div class="comment ceo"><div class="who"><b>نظر مدیر (کنترل کیفیت)</b><span>' + jdt(qc.created_at) + '</span></div><div class="md">' + md(qc.body) + '</div></div>';
-      body += '<div class="card mt"><div class="tabs-in" id="ftabs">' + shown.map((f, i) => '<button data-fi="' + i + '" class="' + (i === 0 ? 'on' : '') + '">' + esc(f.filename.split('/').slice(-2).join('/')) + '</button>').join('') +
-        '<button data-fi="pr">توضیح تحویل</button><button data-fi="chat">گفتگو (' + faD(comments.length) + ')</button></div><div id="fview"></div></div>';
+      const shown = files.filter((x) => x.status !== 'removed');
+      const qcC = comments.filter((c) => /بررسی مدیر/.test(c.body || '')).pop();
+      const qc = qcC ? parseQC(qcC.body) : null;
+      const mainFile = shown.find((x) => /\.md$/i.test(x.filename));
+      let fs = { points: [], decisions: [] };
+      if (mainFile) { try { fs = fileSummary(await fileText(mainFile.filename, p.sha).catch(() => fileText(mainFile.filename))); } catch (_) { /* ignore */ } }
+      const points = (qc && qc.points.length ? qc.points : fs.points).slice(0, 5);
+      const decisions = (qc && qc.decisions.length ? qc.decisions : fs.decisions).filter((x) => !/^ندارد/.test(x));
+      let body = '<div class="card summary-card">' +
+        (qc ? '<div class="verdict ' + (qc.verdict === 'warn' ? 'warn' : 'ok') + '">' + (qc.verdict === 'warn' ? '⚠️ مدیر: نیاز به نظر شما' : '✅ مدیر بررسی و قبول کرده') + '</div>' : '<div class="verdict">⏳ مدیر هنوز بررسی نکرده</div>') +
+        (qc && qc.summary ? '<p class="lead">' + inline(qc.summary) + '</p>' : '') +
+        (points.length ? '<h3 class="sh">باید بدانید</h3>' + ul(points) : '') +
+        (decisions.length ? '<h3 class="sh">تصمیم شما</h3>' + ul(decisions, 'dec') : '<p class="small muted">تصمیمی از شما لازم نیست؛ اگر موافقید فقط «تأیید» را بزنید.</p>') + '</div>';
+      body += '<details class="more card mt" id="full"><summary>نمایش جزئیات کامل خروجی</summary><div class="tabs-in" id="ftabs" style="margin-top:.75rem">' +
+        shown.map((x, i) => '<button data-fi="' + i + '" class="' + (i === 0 ? 'on' : '') + '">' + esc(x.filename.split('/').slice(-2).join('/')) + '</button>').join('') +
+        '<button data-fi="pr">توضیح تحویل</button><button data-fi="qc">بررسی کامل مدیر</button></div><div id="fview"></div></details>';
+      body += '<details class="more card mt" id="chat"><summary>گفتگو و پیام به مدیر (' + faD(comments.length) + ')</summary><div id="chatbox" style="margin-top:.75rem"></div></details>';
       $('#dbody').innerHTML = body;
       const show = async (key) => {
         $$('#ftabs button').forEach((b) => b.classList.toggle('on', b.dataset.fi === String(key)));
         const FV = $('#fview');
         if (key === 'pr') { FV.innerHTML = '<div class="md">' + md(p.body) + '</div>'; return; }
-        if (key === 'chat') { FV.innerHTML = commentsHtml(comments) + composeBox(p.n, 'نظر یا دستور درباره‌ی این خروجی...'); bindCompose(FV, p.n); return; }
-        const f = shown[+key];
-        if (!f) { FV.innerHTML = '<div class="empty">فایلی در این خروجی نیست.</div>'; return; }
+        if (key === 'qc') { FV.innerHTML = qcC ? '<div class="md">' + md(qcC.body) + '</div>' : '<div class="empty">بررسی‌ای ثبت نشده.</div>'; return; }
+        const x = shown[+key];
+        if (!x) { FV.innerHTML = '<div class="empty">فایلی در این خروجی نیست.</div>'; return; }
         FV.innerHTML = '<div class="empty">در حال دریافت فایل...</div>';
         try {
-          const txt = await fileText(f.filename, p.sha).catch(() => fileText(f.filename));
-          FV.innerHTML = '<div class="small muted ltr" style="margin-bottom:.5rem">' + esc(f.filename) + '</div>' + (/\.md$/i.test(f.filename) ? '<div class="md">' + md(txt) + '</div>' : '<div class="md"><pre><code>' + esc(txt) + '</code></pre></div>');
+          const txt = await fileText(x.filename, p.sha).catch(() => fileText(x.filename));
+          FV.innerHTML = '<div class="small muted ltr" style="margin-bottom:.5rem">' + esc(x.filename) + '</div>' + (/\.md$/i.test(x.filename) ? '<div class="md">' + md(txt) + '</div>' : '<div class="md"><pre><code>' + esc(txt) + '</code></pre></div>');
         } catch (e) { FV.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
       };
       $$('#ftabs button').forEach((b) => b.onclick = () => show(b.dataset.fi));
-      show(shown.length ? 0 : 'pr');
+      let loaded = false;
+      $('#full').addEventListener('toggle', () => { if ($('#full').open && !loaded) { loaded = true; show(shown.length ? 0 : 'pr'); } });
+      $('#chat').addEventListener('toggle', () => { const CB = $('#chatbox'); if ($('#chat').open && !CB.innerHTML) { CB.innerHTML = commentsHtml(comments) + composeBox(p.n, 'نظر یا دستور درباره‌ی این خروجی...'); bindCompose(CB, p.n); } });
     } catch (e) { $('#dbody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
   }
-  function bindOutputActions(p) {
-    const m = $('#a-merge'), f = $('#a-fix');
-    if (m) m.onclick = () => modal('تأیید خروجی',
-      '<p>خروجی <b>«' + esc(cleanTitle(p.title)) + '»</b> تأیید و در پروژه ثبت شود؟</p><p class="small muted">بعد از تأیید، مدیر خودکار کارهای بعدی این پروژه را راه می‌اندازد.</p>' +
+  function approveModal(p) {
+    modal('تأیید خروجی',
+      '<p>خروجی <b>«' + esc(cleanTitle(p.title)) + '»</b> تأیید شود؟</p><p class="small muted">بعد از تأیید، مدیر خودکار کارهای بعدی این پروژه را راه می‌اندازد.</p>' +
       (p.status !== 'awaiting' ? '<p class="small" style="color:var(--warn)">⚠️ مدیر هنوز کنترل کیفیت این خروجی را تمام نکرده است.</p>' : ''),
-      [['تأیید و Merge', 'ok', async () => {
+      [['تأیید', 'ok', async () => {
         await gh(R('/pulls/' + p.n + '/merge'), { method: 'PUT', body: { merge_method: 'merge' } });
         toast('خروجی تأیید شد ✔', 'ok');
         await loadAll(); closeDrawer(true); route();
         return true;
       }]]);
-    if (f) f.onclick = () => modal('درخواست اصلاح',
+  }
+  function fixModal(p) {
+    modal('درخواست اصلاح',
       '<div class="form-row"><label>چه چیزی باید اصلاح شود؟</label><textarea class="input" id="fix-text" rows="5" placeholder="۱. ...&#10;۲. ..."></textarea></div><p class="small muted">پیام برای مدیر فرستاده می‌شود؛ مدیر کار را با همین توضیحات به ایجنت برمی‌گرداند.</p>',
       [['ارسال', 'primary', async () => {
         const t = $('#fix-text').value.trim();
@@ -841,8 +934,13 @@
     try {
       const comments = await gh(R('/issues/' + i.n + '/comments?per_page=100'));
       const prs = D.pulls.filter((p) => p.issue === i.n);
-      $('#dbody').innerHTML = (prs.length ? '<div class="card"><h2>خروجی‌های این کار</h2><div class="list">' + prs.map(outputItem).join('') + '</div></div>' : '') +
-        '<div class="card mt"><h2>شرح کار</h2><div class="md">' + md(i.body) + '</div></div><div class="card mt"><h2>گفتگو</h2>' + commentsHtml(comments) + composeBox(i.n) + '</div>';
+      const lastBot = comments.filter((c) => /\[bot\]$/.test(c.user.login) || c.user.type === 'Bot').pop();
+      const q = i.blocked && lastBot ? '<div class="card summary-card"><div class="verdict warn">❓ مدیر منتظر جواب شماست</div><div class="md">' + md(stripDetails(lastBot.body)) + '</div>' + composeBox(i.n, 'جواب شما به مدیر...') + '</div>' : '';
+      const fsum = fileSummary(i.body);
+      $('#dbody').innerHTML = q + (prs.length ? '<div class="card mt"><h2>خروجی‌های این کار</h2><div class="list">' + prs.map(outputItem).join('') + '</div></div>' : '') +
+        (fsum.points.length ? '<div class="card mt">' + ul(fsum.points) + '</div>' : '') +
+        '<details class="more card mt"><summary>شرح کامل کار</summary><div class="md">' + md(i.body) + '</div></details>' +
+        '<details class="more card mt"' + (q ? '' : ' open') + '><summary>گفتگو (' + faD(comments.length) + ')</summary>' + commentsHtml(comments) + (q ? '' : composeBox(i.n)) + '</details>';
       bindCompose($('#dbody'), i.n);
       $$('#dbody [data-open]').forEach((el) => el.onclick = () => openItem(+el.dataset.open));
     } catch (e) { $('#dbody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
