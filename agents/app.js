@@ -117,6 +117,65 @@
   }
   const R = (p) => '/repos/' + CFG.owner + '/' + CFG.repo + p;
 
+  /* ===================== پل به پنل مدیریت (کارکرد و مالی) ===================== */
+  const HR_URL = 'https://script.google.com/macros/s/AKfycbyMopVQgJK0WvriFT5_XKyMj5p4CQmrUvCFmaNYAfgW9Szav-4UD5PaQ7ECOY-PPDLHwg/exec';
+  const HR_TOK = 'agents_hr_tok';
+  const hrToken = () => { try { return sessionStorage.getItem(HR_TOK) || ''; } catch (_) { return ''; } };
+  const setHrToken = (t) => { try { if (t) sessionStorage.setItem(HR_TOK, t); else sessionStorage.removeItem(HR_TOK); } catch (_) { /* ignore */ } };
+  async function hr(method, path, body) {
+    let res, data;
+    try {
+      res = await fetch(HR_URL, { method: 'POST', redirect: 'follow', body: JSON.stringify({ method, path, body: body || {}, token: hrToken() }) });
+      data = await res.json();
+    } catch (_) { throw new Error('ارتباط با پنل مدیریت برقرار نشد.'); }
+    if (data && data.token) setHrToken(data.token);
+    if (!data || !data.ok) {
+      if (data && data.status === 401 && path !== '/api/login') { setHrToken(''); }
+      throw new Error((data && data.error) || 'خطای پنل مدیریت');
+    }
+    return data.data;
+  }
+  // اگر هنوز به پنل مدیریت وارد نشده‌ایم، نام کاربری و رمز مدیرِ آن پنل را یک‌بار در این نشست می‌گیریم
+  function hrLogin() {
+    return new Promise((resolve, reject) => {
+      modal('ورود به پنل مدیریت (کارکرد و مالی)',
+        '<p class="small muted">برای فرستادن کار به کارشناس‌ها، یک‌بار با حساب مدیرِ پنل کارکرد و مالی وارد شوید. فقط برای همین نشست ذخیره می‌شود.</p>' +
+        '<div class="form-row"><label>نام کاربری پنل مدیریت</label><input class="input ltr" id="hr-u" autocomplete="username"></div>' +
+        '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="hr-p" type="password" autocomplete="current-password"></div>',
+        [['ورود', 'primary', async () => {
+          const u = $('#hr-u').value.trim(), pw = $('#hr-p').value;
+          if (!u || !pw) throw new Error('نام کاربری و رمز لازم است.');
+          await hr('POST', '/api/login', { username: u, password: pw });
+          resolve(true); return true;
+        }]], () => reject(new Error('cancelled')));
+    });
+  }
+  async function hrEnsure() { if (!hrToken()) await hrLogin(); }
+  // پنجره‌ی «ارسال به کارشناس پنل مدیریت»
+  async function sendToStaff(preset) {
+    try { await hrEnsure(); } catch (_) { return; }
+    let workers;
+    try { workers = (await hr('GET', '/api/admin/users')).filter((u) => u.active && (u.role === 'employee' || u.role === 'accountant')); }
+    catch (e) { setHrToken(''); toast(e.message + ' — دوباره تلاش کنید.', 'err'); return; }
+    if (!workers.length) { toast('در پنل مدیریت کارشناسی تعریف نشده است.', 'err'); return; }
+    modal('ارسال کار به کارشناس پنل مدیریت',
+      '<div class="form-row"><label>کارشناس</label><select class="input" id="s-user">' + workers.map((u) => '<option value="' + u.id + '">' + esc(u.full_name) + '</option>').join('') + '</select></div>' +
+      '<div class="form-row"><label>عنوان کار</label><input class="input" id="s-title" value="' + esc(preset.title || '') + '"></div>' +
+      '<div class="form-row"><label>شرح کار و اطلاعات لازم</label><textarea class="input" id="s-desc" rows="5">' + esc(preset.description || '') + '</textarea></div>' +
+      '<div class="form-row"><label>فوریت</label><select class="input" id="s-urg"><option value="high">فوری</option><option value="medium" selected>عادی</option><option value="low">کم</option></select></div>' +
+      '<div class="form-row"><label>مهلت انجام (شمسی، اختیاری)</label><input class="input date" id="s-due" placeholder="۱۴۰۵/۱۰/۱۵"></div>',
+      [['ارسال به کارشناس', 'primary', async () => {
+        const title = $('#s-title').value.trim();
+        if (!title) throw new Error('عنوان کار لازم است.');
+        await hr('POST', '/api/admin/assignments', {
+          user_id: $('#s-user').value, title, description: $('#s-desc').value, urgency: $('#s-urg').value,
+          due_date: normKey($('#s-due').value), source: preset.source || ''
+        });
+        toast('کار برای کارشناس فرستاده شد ✔', 'ok');
+        return true;
+      }]]);
+  }
+
   async function gh(path, opt) {
     opt = opt || {};
     const headers = {
@@ -960,10 +1019,13 @@
       '<div class="actions">' +
       (i.state === 'open' && i.human ? '<button class="btn ok" id="i-done">✔ ثبت انجام کار</button>' : '') +
       (i.state === 'open' && i.agent && RUNNABLE.includes(i.agent) ? '<button class="btn" id="i-run">▶ اجرای دوباره‌ی ایجنت</button>' : '') +
+      '<button class="btn" id="i-staff">👤 ارسال به کارشناس</button>' +
       '<a class="btn" href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer">در GitHub</a></div>';
     drawer(head, '<div class="empty">در حال بارگذاری...</div>');
     const d = $('#i-done'), r = $('#i-run');
     if (r) r.onclick = () => runAgentModal(i.agent, i.n);
+    const stf = $('#i-staff');
+    if (stf) stf.onclick = () => sendToStaff({ title: cleanTitle(i.title), description: 'مربوط به: ' + cleanTitle(i.title) + ' (' + projName(i.project) + ')\n\n', source: 'کار #' + i.n + ' — ' + i.url });
     if (d) d.onclick = () => modal('ثبت انجام کار',
       '<div class="form-row"><label>چه کاری انجام شد؟ (اطلاعات دریافتی را همین‌جا بنویسید؛ رمز و اطلاعات ورود ننویسید)</label><textarea class="input" id="done-text" rows="8"></textarea></div><div class="form-row">' + fileInput('done-files') + '</div><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
       [['ثبت و بستن کار', 'ok', async () => {
@@ -994,7 +1056,7 @@
   }
 
   /* ===================== پنجره‌ی تأیید ===================== */
-  function modal(title, html, buttons) {
+  function modal(title, html, buttons, onCancel) {
     const wrap = document.createElement('div');
     wrap.className = 'drawer-bg';
     wrap.style.cssText = 'justify-content:center;align-items:center;z-index:60';
@@ -1002,9 +1064,9 @@
       buttons.map((b, k) => '<button class="btn ' + b[1] + '" data-mb="' + k + '">' + esc(b[0]) + '</button>').join('') + '<button class="btn" data-mc>انصراف</button></div></div>';
     document.body.appendChild(wrap);
     bindFileList(wrap);
-    const close = () => wrap.remove();
-    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
-    $('[data-mc]', wrap).onclick = close;
+    const close = (cancelled) => { wrap.remove(); if (cancelled && onCancel) try { onCancel(); } catch (_) { /* ignore */ } };
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) close(true); });
+    $('[data-mc]', wrap).onclick = () => close(true);
     $$('[data-mb]', wrap).forEach((el) => el.onclick = () => guard(el, async () => { if (await buttons[+el.dataset.mb][2](el)) close(); }));
   }
 

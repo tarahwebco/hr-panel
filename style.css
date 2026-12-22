@@ -211,3 +211,18 @@ body.busy .busy-bar { opacity: 1; }
 body.busy .btn:not(.light) { cursor: progress; }
 @keyframes busy { from { right: -40%; } to { right: 100%; } }
 .terms { display: inline-block; min-width: 180px; max-width: 320px; white-space: normal; line-height: 1.5; }
+
+/* ---------- امور محوله ---------- */
+.assign-card { border: 1px solid var(--line); border-right: 4px solid var(--line); border-radius: var(--radius); padding: .7rem .9rem; margin-bottom: .6rem; background: var(--card); }
+.assign-card.bad { border-right-color: var(--bad); }
+.assign-card.warn { border-right-color: var(--warn); }
+.assign-card.neutral { border-right-color: var(--muted); }
+.assign-top { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; margin-bottom: .35rem; }
+.assign-title { font-weight: 700; margin-bottom: .2rem; }
+.assign-desc { color: var(--text); margin-bottom: .35rem; line-height: 1.8; }
+.assign-card .actions { margin-top: .5rem; display: flex; gap: .4rem; }
+label.check { display: flex; align-items: center; gap: .4rem; flex-direction: row; }
+label.check input { width: auto; }
+
+.mb6 { margin-bottom: .6rem; }
+.mt1 { margin-top: 1rem; }
