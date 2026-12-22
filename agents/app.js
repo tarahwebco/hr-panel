@@ -129,8 +129,9 @@
     let res;
     try {
       res = await fetch(CFG.api + path, { method: opt.method || 'GET', headers, body: opt.body ? JSON.stringify(opt.body) : undefined, cache: 'no-store' });
-    } catch (_) {
-      throw new Error('ارتباط با GitHub برقرار نشد؛ اینترنت را بررسی کنید.');
+    } catch (e) {
+      if (/header|ByteString|ISO-8859/i.test(String(e && e.message))) throw new Error('توکن کاراکتر نامعتبر دارد. توکن را دوباره از GitHub کپی کنید.');
+      throw new Error('ارتباط با api.github.com برقرار نشد. اگر اینترنت وصل است، احتمالاً این آدرس روی شبکه‌ی شما محدود است؛ با VPN یا اینترنت دیگری امتحان کنید. (' + (e && e.message ? e.message : 'network error') + ')');
     } finally { setBusy(-1); }
     if (res.status === 401) { setToken(''); clearVault(); renderLogin('توکن GitHub منقضی یا نامعتبر شده است. یک توکن جدید بسازید و تنظیم اولیه را دوباره انجام دهید.'); throw new Error('توکن نامعتبر است.'); }
     if (res.status === 204) return null;
@@ -912,9 +913,11 @@
       '<div class="form-row"><label>تکرار رمز عبور</label><input class="input ltr" id="st-pass2" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
       '<button class="btn primary" id="setup">ذخیره و ورود</button></div></div>';
     $('#setup').onclick = (e) => guard(e.currentTarget, async () => {
-      const tok = old || $('#st-tok').value.trim().replace(/\s+/g, '');
+      // فقط حروف و ارقام لاتین و _ ؛ کاراکترهای نامرئی (مثل علامت‌های راست‌به‌چپ) که هنگام کپی همراه می‌آیند حذف می‌شوند
+      const tok = (old || $('#st-tok').value).replace(/[^A-Za-z0-9_]/g, '');
       const u = $('#st-user').value, pw = $('#st-pass').value;
       if (!tok) throw new Error('توکن GitHub را وارد کنید.');
+      if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(tok)) throw new Error('توکن معتبر به نظر نمی‌رسد؛ باید با github_pat_ شروع شود. کل توکن را دوباره کپی کنید.');
       if (!normUser(u)) throw new Error('نام کاربری را وارد کنید.');
       if (pw.length < 8) throw new Error('رمز عبور باید حداقل ۸ کاراکتر باشد.');
       if (pw !== $('#st-pass2').value) throw new Error('رمز عبور و تکرار آن یکی نیستند.');
