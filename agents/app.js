@@ -83,9 +83,38 @@
   }
 
   /* ===================== GitHub API ===================== */
-  const TOKEN_KEY = 'agents_gh_token';
-  const getToken = () => { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch (_) { return ''; } };
-  const setToken = (t) => { try { if (t) localStorage.setItem(TOKEN_KEY, t); else localStorage.removeItem(TOKEN_KEY); } catch (_) { /* ignore */ } };
+  // توکن فقط در حافظه‌ی همین نشست (sessionStorage) نگه داشته می‌شود و با بستن مرورگر پاک می‌شود.
+  // نسخه‌ی ماندگارش فقط به شکل رمزنگاری‌شده (AES-GCM با کلید ساخته‌شده از نام کاربری و رمز) در همین دستگاه می‌ماند.
+  const SESSION_KEY = 'agents_session_tok';
+  const VAULT_KEY = 'agents_vault_v1';
+  const OLD_KEY = 'agents_gh_token';
+  const getToken = () => { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch (_) { return ''; } };
+  const setToken = (t) => { try { if (t) sessionStorage.setItem(SESSION_KEY, t); else sessionStorage.removeItem(SESSION_KEY); } catch (_) { /* ignore */ } };
+  const getVault = () => { try { return JSON.parse(localStorage.getItem(VAULT_KEY) || 'null'); } catch (_) { return null; } };
+  const clearVault = () => { try { localStorage.removeItem(VAULT_KEY); localStorage.removeItem(OLD_KEY); } catch (_) { /* ignore */ } };
+  const b64e = (buf) => btoa(String.fromCharCode.apply(null, new Uint8Array(buf)));
+  const b64d = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const normUser = (u) => toEn(u).trim().toLowerCase();
+  async function vaultKey(user, pass, salt) {
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(normUser(user) + '\n' + pass), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function saveVault(user, pass, token) {
+    const salt = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await vaultKey(user, pass, salt);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(token));
+    localStorage.setItem(VAULT_KEY, JSON.stringify({ v: 1, salt: b64e(salt), iv: b64e(iv), ct: b64e(ct) }));
+    try { localStorage.removeItem(OLD_KEY); } catch (_) { /* ignore */ }
+  }
+  async function openVault(user, pass) {
+    const v = getVault();
+    if (!v) throw new Error('روی این دستگاه هنوز تنظیم اولیه انجام نشده است.');
+    try {
+      const key = await vaultKey(user, pass, b64d(v.salt));
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64d(v.iv) }, key, b64d(v.ct));
+      return new TextDecoder().decode(pt);
+    } catch (_) { throw new Error('نام کاربری یا رمز عبور اشتباه است.'); }
+  }
   const R = (p) => '/repos/' + CFG.owner + '/' + CFG.repo + p;
 
   async function gh(path, opt) {
@@ -103,7 +132,7 @@
     } catch (_) {
       throw new Error('ارتباط با GitHub برقرار نشد؛ اینترنت را بررسی کنید.');
     } finally { setBusy(-1); }
-    if (res.status === 401) { setToken(''); renderLogin('توکن نامعتبر است یا منقضی شده. دوباره وارد شوید.'); throw new Error('توکن نامعتبر است.'); }
+    if (res.status === 401) { setToken(''); clearVault(); renderLogin('توکن GitHub منقضی یا نامعتبر شده است. یک توکن جدید بسازید و تنظیم اولیه را دوباره انجام دهید.'); throw new Error('توکن نامعتبر است.'); }
     if (res.status === 204) return null;
     const text = await res.text();
     if (!res.ok) {
@@ -298,7 +327,7 @@
       '<div class="spacer"></div><button class="btn sm" id="refresh">↻ به‌روزرسانی</button>' +
       '<a class="btn sm" href="https://github.com/' + CFG.owner + '/' + CFG.repo + '" target="_blank" rel="noopener noreferrer">GitHub</a></header>' +
       '<div class="content" id="view"></div></div></div>';
-    $('#logout').onclick = () => { if (confirm('از پنل خارج شوید؟ توکن از این مرورگر پاک می‌شود.')) { setToken(''); renderLogin(); } };
+    $('#logout').onclick = () => { setToken(''); renderLogin(); };
     $('#refresh').onclick = (e) => guard(e.currentTarget, async () => { await loadAll(); route(); toast('به‌روز شد', 'ok'); });
     $('#menu-btn').onclick = () => $('#side').classList.toggle('open');
   }
@@ -840,26 +869,60 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
 
   /* ===================== ورود ===================== */
-  function renderLogin(msg) {
-    $('#modal-root').innerHTML = '';
-    $('#app').innerHTML = '<div class="login"><div class="card"><h2>ورود به پنل ایجنت‌ها</h2>' +
-      (msg ? '<p style="color:var(--bad)">' + esc(msg) + '</p>' : '') +
-      '<p>پنل داده‌ها را مستقیم از ریپوی <b class="ltr">' + esc(CFG.owner + '/' + CFG.repo) + '</b> می‌خواند. برای ورود یک «توکن دسترسی» GitHub لازم است که فقط در همین مرورگر ذخیره می‌شود.</p>' +
-      '<details><summary><b>ساختن توکن (یک‌بار، حدود ۲ دقیقه)</b></summary><ol class="small">' +
+  let failCount = 0;
+  function tokenHelp() {
+    return '<details><summary><b>ساختن توکن GitHub (حدود ۲ دقیقه)</b></summary><ol class="small">' +
       '<li>در GitHub بالا سمت راست روی عکس پروفایل ← <b>Settings</b> ← پایین منوی چپ <b>Developer settings</b> ← <b>Personal access tokens</b> ← <b>Fine-grained tokens</b> ← <b>Generate new token</b>.</li>' +
       '<li>یک نام بگذار (مثلاً «پنل ایجنت‌ها») و مدت اعتبار را انتخاب کن (مثلاً ۹۰ روز).</li>' +
       '<li>در <b>Repository access</b> گزینه‌ی <b>Only select repositories</b> و فقط ریپوی <b class="ltr">agency-os</b> را انتخاب کن.</li>' +
       '<li>در <b>Permissions</b> (بخش Repository permissions) این‌ها را روی <b>Read and write</b> بگذار: <b>Actions</b>، <b>Contents</b>، <b>Issues</b>، <b>Pull requests</b>.</li>' +
-      '<li><b>Generate token</b> را بزن، توکن را کپی کن و این‌جا بچسبان. توکن را به هیچ‌کس نده.</li></ol></details>' +
-      '<div class="form-row mt"><label>توکن GitHub</label><input class="input ltr" id="tok" type="password" autocomplete="off" placeholder="github_pat_..." style="text-align:left;width:100%"></div>' +
-      '<button class="btn primary" id="login">ورود</button></div></div>';
-    $('#login').onclick = (e) => guard(e.currentTarget, async () => {
-      const t = $('#tok').value.trim().replace(/\s+/g, '');
-      if (!t) throw new Error('توکن را وارد کنید.');
-      setToken(t);
-      try { await boot(); } catch (err) { setToken(''); throw err; }
+      '<li><b>Generate token</b> را بزن، توکن را کپی کن و این‌جا بچسبان. توکن را به هیچ‌کس نده.</li></ol></details>';
+  }
+  function renderLogin(msg) {
+    $('#modal-root').innerHTML = '';
+    const err = msg ? '<p style="color:var(--bad)">' + esc(msg) + '</p>' : '';
+    if (getVault()) {
+      $('#app').innerHTML = '<div class="login"><div class="card"><h2>ورود به پنل ایجنت‌ها</h2>' + err +
+        '<div class="form-row mt"><label>نام کاربری</label><input class="input ltr" id="lg-user" autocomplete="username" style="text-align:left;width:100%"></div>' +
+        '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="lg-pass" type="password" autocomplete="current-password" style="text-align:left;width:100%"></div>' +
+        '<button class="btn primary" id="login">ورود</button>' +
+        '<p class="small muted mt">رمز را فراموش کرده‌اید یا توکن منقضی شده؟ <a href="#" id="reset">تنظیم دوباره روی این دستگاه</a></p></div></div>';
+      $('#login').onclick = (e) => guard(e.currentTarget, async () => {
+        if (failCount >= 5) await new Promise((res) => setTimeout(res, Math.min(30000, 2000 * (failCount - 4))));
+        let tok;
+        try { tok = await openVault($('#lg-user').value, $('#lg-pass').value); } catch (x) { failCount++; throw x; }
+        failCount = 0;
+        setToken(tok);
+        try { await boot(); } catch (x) { setToken(''); throw x; }
+      });
+      $('#lg-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#login').click(); });
+      $('#lg-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#lg-pass').focus(); });
+      $('#reset').onclick = (e) => { e.preventDefault(); if (confirm('اطلاعات ورود از این دستگاه پاک شود؟ بعد از آن باید توکن را دوباره وارد کنید.')) { clearVault(); renderLogin(); } };
+      $('#lg-user').focus();
+      return;
+    }
+    let old = '';
+    try { old = localStorage.getItem(OLD_KEY) || ''; } catch (_) { /* ignore */ }
+    $('#app').innerHTML = '<div class="login"><div class="card"><h2>تنظیم اولیه‌ی ورود روی این دستگاه</h2>' + err +
+      '<p>این کار روی هر دستگاه (کامپیوتر، گوشی) <b>فقط یک بار</b> لازم است. توکن GitHub با نام کاربری و رمز شما رمزنگاری و فقط روی همین دستگاه نگه داشته می‌شود. از دفعه‌ی بعد فقط با نام کاربری و رمز وارد می‌شوید.</p>' +
+      (old ? '<p class="small" style="color:var(--ok)">توکن قبلی این دستگاه پیدا شد؛ فقط نام کاربری و رمز را تعیین کنید.</p>' : tokenHelp() +
+        '<div class="form-row mt"><label>توکن GitHub</label><input class="input ltr" id="st-tok" type="password" autocomplete="off" placeholder="github_pat_..." style="text-align:left;width:100%"></div>') +
+      '<div class="form-row mt"><label>نام کاربری</label><input class="input ltr" id="st-user" autocomplete="username" value="Admin" style="text-align:left;width:100%"></div>' +
+      '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="st-pass" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
+      '<div class="form-row"><label>تکرار رمز عبور</label><input class="input ltr" id="st-pass2" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
+      '<button class="btn primary" id="setup">ذخیره و ورود</button></div></div>';
+    $('#setup').onclick = (e) => guard(e.currentTarget, async () => {
+      const tok = old || $('#st-tok').value.trim().replace(/\s+/g, '');
+      const u = $('#st-user').value, pw = $('#st-pass').value;
+      if (!tok) throw new Error('توکن GitHub را وارد کنید.');
+      if (!normUser(u)) throw new Error('نام کاربری را وارد کنید.');
+      if (pw.length < 8) throw new Error('رمز عبور باید حداقل ۸ کاراکتر باشد.');
+      if (pw !== $('#st-pass2').value) throw new Error('رمز عبور و تکرار آن یکی نیستند.');
+      setToken(tok);
+      try { await boot(); } catch (x) { setToken(''); throw x; }
+      await saveVault(u, pw, tok);
+      toast('ورود تنظیم شد. از این به بعد با نام کاربری و رمز وارد شوید.', 'ok');
     });
-    $('#tok').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#login').click(); });
   }
 
   /* ===================== شروع ===================== */
@@ -880,6 +943,6 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     if (!getToken()) { renderLogin(); return; }
-    boot().catch((e) => { if (getToken()) { $('#app').innerHTML = '<div class="login"><div class="card"><h2>خطا</h2><p>' + esc(e.message) + '</p><button class="btn" id="relog">ورود دوباره</button></div></div>'; $('#relog').onclick = () => { setToken(''); renderLogin(); }; } });
+    boot().catch((e) => { if (getToken()) { setToken(''); renderLogin(e.message); } });
   });
 })();
