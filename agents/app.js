@@ -668,7 +668,7 @@
         if (!p.issue) { P.innerHTML = '<div class="empty">Issue پروژه پیدا نشد.</div>'; return; }
         const comments = await gh(R('/issues/' + p.issue + '/comments?per_page=100'));
         P.innerHTML = '<div class="small muted" style="margin-bottom:.6rem">گفتگو روی Issue پروژه <a href="#/item/' + p.issue + '">#' + faD(p.issue) + '</a></div>' + commentsHtml(comments) + composeBox(p.issue, 'پیام به مدیر درباره‌ی این پروژه...');
-        bindCompose(P, p.issue);
+        bindCompose(P, p.issue, slug);
       }
     } catch (e) { P.innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
   }
@@ -750,14 +750,19 @@
         '<div class="form-row"><label>خروجی مورد انتظار (با تعداد)</label><textarea class="input" id="r-out" rows="2"></textarea></div>' +
         '<div class="form-row"><label>ددلاین (شمسی)</label><input class="input date" id="r-dl" placeholder="۱۴۰۵/۱۰/۱۵" style="max-width:200px"></div>' +
         '<div class="form-row"><label>توضیحات</label><textarea class="input" id="r-notes" rows="2"></textarea></div>' +
+        '<div class="form-row">' + fileInput('r-files') + '</div>' +
         '<button class="btn primary" id="r-send">ارسال به مدیر</button>';
+      bindFileList(F);
       $('#r-send').onclick = (e) => guard(e.currentTarget, async () => {
         const title = $('#r-title').value.trim(), what = $('#r-what').value.trim();
         if (!title || !what) throw new Error('عنوان و شرح درخواست لازم است.');
         const slug = $('#r-project').value, dl = normKey($('#r-dl').value);
         const body = '## پروژه\n' + (slug || 'جدا') + '\n\n## چه می‌خواهی؟\n' + what + '\n\n## خروجی مورد انتظار\n' + ($('#r-out').value.trim() || '—') +
           '\n\n## ددلاین\n' + (dl ? dl + ' (شمسی)' : '—') + '\n\n## توضیحات و فایل‌ها\n' + ($('#r-notes').value.trim() || '—') + '\n';
-        const r = await gh(R('/issues'), { method: 'POST', body: { title: 'درخواست: ' + title, body, labels: ['request'] } });
+        const files = Array.from(($('#r-files') || {}).files || []);
+        if (files.length) toast('در حال آپلود ' + faD(files.length) + ' فایل...');
+        const up = await uploadFiles(files, slug);
+        const r = await gh(R('/issues'), { method: 'POST', body: { title: 'درخواست: ' + title, body: body + filesMd(up), labels: ['request'] } });
         toast('درخواست #' + r.number + ' ثبت شد. مدیر چند دقیقه‌ی دیگر جواب می‌دهد.', 'ok');
         await loadAll(); location.hash = '#/item/' + r.number;
       });
@@ -812,19 +817,54 @@
       return '<div class="comment' + (bot ? ' ceo' : '') + '"><div class="who"><b>' + (bot ? 'مدیر / ایجنت' : esc(c.user.login)) + '</b><span>' + jdt(c.created_at) + '</span></div><div class="md">' + md(c.body) + '</div></div>';
     }).join('');
   }
+  /* ---------- پیوست فایل ---------- */
+  const MAX_FILE = 20 * 1024 * 1024;
+  const fileInput = (id) => '<label class="attach"><input type="file" multiple data-files' + (id ? ' id="' + id + '"' : '') + '><span>📎 پیوست فایل یا عکس</span></label><div class="small muted files-list" data-flist></div>';
+  function bindFileList(root) {
+    const fi = $('[data-files]', root), fl = $('[data-flist]', root);
+    if (fi && fl) fi.onchange = () => { fl.textContent = Array.from(fi.files).map((f) => f.name + ' (' + Math.ceil(f.size / 1024) + 'KB)').join('، '); };
+  }
+  const readB64 = (file) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(new Error('خواندن فایل ناموفق بود: ' + file.name)); fr.readAsDataURL(file); });
+  function safeName(name) {
+    const m = String(name).match(/^(.*?)(\.[A-Za-z0-9]{1,8})?$/);
+    const base = (m[1] || 'file').replace(/[^\w\u0600-\u06FF\-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'file';
+    return base + (m[2] || '').toLowerCase();
+  }
+  // فایل‌ها را در projects/<slug>/inputs/ می‌گذارد و فهرست لینک‌ها را برمی‌گرداند
+  async function uploadFiles(files, slug) {
+    const out = [];
+    const t = new Date(), stamp = t.toISOString().slice(0, 10) + '-' + String(t.getHours()).padStart(2, '0') + String(t.getMinutes()).padStart(2, '0') + String(t.getSeconds()).padStart(2, '0');
+    for (const f of files) {
+      if (f.size > MAX_FILE) throw new Error('فایل «' + f.name + '» بزرگ‌تر از ۲۰ مگابایت است.');
+      const path = 'projects/' + (slug || 'misc') + '/inputs/' + stamp + '-' + safeName(f.name);
+      const content = await readB64(f);
+      const r = await gh(R('/contents/' + path.split('/').map(encodeURIComponent).join('/')), { method: 'PUT', body: { message: 'Owner upload: ' + path, content, branch: 'main' } });
+      out.push({ name: f.name, path, url: r && r.content ? r.content.html_url : '' });
+    }
+    return out;
+  }
+  const filesMd = (up) => up.length ? '\n\nفایل‌های پیوست (در ریپو):\n' + up.map((u) => '- [' + u.name + '](' + u.url + ') — `' + u.path + '`').join('\n') : '';
+
   function composeBox(n, ph) {
     return '<div class="card mt" style="box-shadow:none"><div class="form-row"><label>پیام به مدیر</label><textarea class="input" data-compose rows="3" placeholder="' + esc(ph || 'پیام یا دستور...') + '"></textarea></div>' +
+      '<div class="form-row">' + fileInput() + '</div>' +
       '<button class="btn primary" data-send="' + n + '">ارسال به مدیر</button> <span class="small muted">پیام با «@مدیر» فرستاده می‌شود و مدیر خودکار جواب می‌دهد.</span></div>';
   }
-  function bindCompose(root, n) {
+  function bindCompose(root, n, slug) {
     const b = $('[data-send]', root);
     if (!b) return;
+    bindFileList(root);
     b.onclick = (e) => guard(e.currentTarget, async () => {
       const t = $('[data-compose]', root).value.trim();
-      if (!t) throw new Error('متن پیام خالی است.');
-      await gh(R('/issues/' + n + '/comments'), { method: 'POST', body: { body: '@مدیر\n' + t } });
-      toast('پیام ارسال شد. مدیر چند دقیقه‌ی دیگر جواب می‌دهد.', 'ok');
+      const fi = $('[data-files]', root);
+      const files = fi ? Array.from(fi.files) : [];
+      if (!t && !files.length) throw new Error('متن پیام یا فایل لازم است.');
+      if (files.length) toast('در حال آپلود ' + faD(files.length) + ' فایل...');
+      const up = await uploadFiles(files, slug);
+      await gh(R('/issues/' + n + '/comments'), { method: 'POST', body: { body: '@مدیر\n' + (t || 'فایل‌های پیوست را ببین و به کارهای مربوط برسان.') + filesMd(up) } });
+      toast('پیام' + (up.length ? ' و فایل‌ها' : '') + ' ارسال شد. مدیر چند دقیقه‌ی دیگر جواب می‌دهد.', 'ok');
       $('[data-compose]', root).value = '';
+      if (fi) { fi.value = ''; const fl = $('[data-flist]', root); if (fl) fl.textContent = ''; }
     });
   }
 
@@ -886,7 +926,7 @@
       $$('#ftabs button').forEach((b) => b.onclick = () => show(b.dataset.fi));
       let loaded = false;
       $('#full').addEventListener('toggle', () => { if ($('#full').open && !loaded) { loaded = true; show(shown.length ? 0 : 'pr'); } });
-      $('#chat').addEventListener('toggle', () => { const CB = $('#chatbox'); if ($('#chat').open && !CB.innerHTML) { CB.innerHTML = commentsHtml(comments) + composeBox(p.n, 'نظر یا دستور درباره‌ی این خروجی...'); bindCompose(CB, p.n); } });
+      $('#chat').addEventListener('toggle', () => { const CB = $('#chatbox'); if ($('#chat').open && !CB.innerHTML) { CB.innerHTML = commentsHtml(comments) + composeBox(p.n, 'نظر یا دستور درباره‌ی این خروجی...'); bindCompose(CB, p.n, p.project); } });
     } catch (e) { $('#dbody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
   }
   function approveModal(p) {
@@ -925,11 +965,14 @@
     const d = $('#i-done'), r = $('#i-run');
     if (r) r.onclick = () => runAgentModal(i.agent, i.n);
     if (d) d.onclick = () => modal('ثبت انجام کار',
-      '<div class="form-row"><label>چه کاری انجام شد؟ (اطلاعات دریافتی را همین‌جا بنویسید؛ رمز و اطلاعات ورود ننویسید)</label><textarea class="input" id="done-text" rows="8"></textarea></div><p class="small muted">برای فایل (عکس، PDF، لیست قیمت) از دکمه‌ی GitHub همین کار استفاده کنید و فایل را در کادر کامنت بکشید.</p><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
+      '<div class="form-row"><label>چه کاری انجام شد؟ (اطلاعات دریافتی را همین‌جا بنویسید؛ رمز و اطلاعات ورود ننویسید)</label><textarea class="input" id="done-text" rows="8"></textarea></div><div class="form-row">' + fileInput('done-files') + '</div><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
       [['ثبت و بستن کار', 'ok', async () => {
         const t = $('#done-text').value.trim(), hrs = toEn($('#done-h').value).replace(/[^\d.]/g, '');
         if (!t) throw new Error('توضیح کار را بنویسید.');
-        await gh(R('/issues/' + i.n + '/comments'), { method: 'POST', body: { body: '@مدیر این کار انجام شد:\n' + t + (hrs ? '\n\nزمان: ' + hrs + ' ساعت' : '') + '\n\nاطلاعات بالا را در پروژه ثبت کن و کارهایی را که منتظر این کار بودند راه بینداز.' } });
+        const files = Array.from(($('#done-files') || {}).files || []);
+        if (files.length) toast('در حال آپلود ' + faD(files.length) + ' فایل...');
+        const up = await uploadFiles(files, i.project);
+        await gh(R('/issues/' + i.n + '/comments'), { method: 'POST', body: { body: '@مدیر این کار انجام شد:\n' + t + (hrs ? '\n\nزمان: ' + hrs + ' ساعت' : '') + filesMd(up) + '\n\nاطلاعات و فایل‌های بالا را در پروژه ثبت کن و کارهایی را که منتظر این کار بودند راه بینداز.' } });
         await gh(R('/issues/' + i.n), { method: 'PATCH', body: { state: 'closed', state_reason: 'completed' } });
         toast('کار ثبت و بسته شد ✔', 'ok');
         await loadAll(); closeDrawer(true); route();
@@ -945,7 +988,7 @@
         (fsum.points.length ? '<div class="card mt">' + ul(fsum.points) + '</div>' : '') +
         '<details class="more card mt"><summary>شرح کامل کار</summary><div class="md">' + md(i.body) + '</div></details>' +
         '<details class="more card mt"' + (q ? '' : ' open') + '><summary>گفتگو (' + faD(comments.length) + ')</summary>' + commentsHtml(comments) + (q ? '' : composeBox(i.n)) + '</details>';
-      bindCompose($('#dbody'), i.n);
+      bindCompose($('#dbody'), i.n, i.project);
       $$('#dbody [data-open]').forEach((el) => el.onclick = () => openItem(+el.dataset.open));
     } catch (e) { $('#dbody').innerHTML = '<div class="empty">' + esc(e.message) + '</div>'; }
   }
@@ -958,6 +1001,7 @@
     wrap.innerHTML = '<div class="card" style="width:min(560px,92vw);max-height:90vh;overflow:auto"><h2>' + esc(title) + '</h2><div>' + html + '</div><div class="actions" style="display:flex;gap:.5rem;margin-top:1rem;justify-content:flex-end">' +
       buttons.map((b, k) => '<button class="btn ' + b[1] + '" data-mb="' + k + '">' + esc(b[0]) + '</button>').join('') + '<button class="btn" data-mc>انصراف</button></div></div>';
     document.body.appendChild(wrap);
+    bindFileList(wrap);
     const close = () => wrap.remove();
     wrap.addEventListener('click', (e) => { if (e.target === wrap) close(); });
     $('[data-mc]', wrap).onclick = close;
