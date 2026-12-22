@@ -338,6 +338,7 @@
       points = points.filter((x) => !decisions.includes(x));
     }
     const summary = sm ? sm[1].replace(/\*\*/g, '').trim() : (firstBullets(b, 1)[0] || '');
+    points = points.filter((x) => x !== summary);
     return { verdict, summary, points, decisions };
   }
   function fileSummary(text) {
@@ -924,11 +925,11 @@
     const d = $('#i-done'), r = $('#i-run');
     if (r) r.onclick = () => runAgentModal(i.agent, i.n);
     if (d) d.onclick = () => modal('ثبت انجام کار',
-      '<div class="form-row"><label>چه کاری انجام شد؟</label><textarea class="input" id="done-text" rows="4"></textarea></div><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
+      '<div class="form-row"><label>چه کاری انجام شد؟ (اطلاعات دریافتی را همین‌جا بنویسید؛ رمز و اطلاعات ورود ننویسید)</label><textarea class="input" id="done-text" rows="8"></textarea></div><p class="small muted">برای فایل (عکس، PDF، لیست قیمت) از دکمه‌ی GitHub همین کار استفاده کنید و فایل را در کادر کامنت بکشید.</p><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
       [['ثبت و بستن کار', 'ok', async () => {
         const t = $('#done-text').value.trim(), hrs = toEn($('#done-h').value).replace(/[^\d.]/g, '');
         if (!t) throw new Error('توضیح کار را بنویسید.');
-        await gh(R('/issues/' + i.n + '/comments'), { method: 'POST', body: { body: 'انجام شد:\n' + t + (hrs ? '\n\nزمان: ' + hrs + ' ساعت' : '') } });
+        await gh(R('/issues/' + i.n + '/comments'), { method: 'POST', body: { body: '@مدیر این کار انجام شد:\n' + t + (hrs ? '\n\nزمان: ' + hrs + ' ساعت' : '') + '\n\nاطلاعات بالا را در پروژه ثبت کن و کارهایی را که منتظر این کار بودند راه بینداز.' } });
         await gh(R('/issues/' + i.n), { method: 'PATCH', body: { state: 'closed', state_reason: 'completed' } });
         toast('کار ثبت و بسته شد ✔', 'ok');
         await loadAll(); closeDrawer(true); route();
