@@ -333,7 +333,10 @@
     let decisions = bulletsUnder(b, /تصمیم شما|تصمیم‌های لازم/, 4);
     if (!points.length) points = bulletsUnder(b, /نکات|نکته/, 3);
     if (!points.length) points = firstBullets(b, 3);
-    if (!decisions.length) decisions = points.filter((x) => /تصمیم|با شما|اعلام کنید|لطفاً|تأیید شما/.test(x)).slice(0, 3);
+    if (!decisions.length) {
+      decisions = points.filter((x) => /تصمیم|با شما|اعلام کنید|لطفاً|تأیید شما/.test(x)).slice(0, 3);
+      points = points.filter((x) => !decisions.includes(x));
+    }
     const summary = sm ? sm[1].replace(/\*\*/g, '').trim() : (firstBullets(b, 1)[0] || '');
     return { verdict, summary, points, decisions };
   }
