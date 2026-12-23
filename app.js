@@ -825,6 +825,18 @@
   const urgCls = (u) => u === 'high' ? 'bad' : u === 'low' ? 'neutral' : 'warn';
   const statusCls = (s) => s === 'done' ? 'ok' : s === 'in_progress' ? 'info' : s === 'new' ? 'warn' : 'neutral';
 
+  const readB64 = (file) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(',')[1] || ''); fr.onerror = () => rej(new Error('خواندن فایل ناموفق بود.')); fr.readAsDataURL(file); });
+  async function uploadAssignFiles(id, files) {
+    let last;
+    for (const f of files) {
+      if (f.size > 10 * 1024 * 1024) throw new Error('فایل «' + f.name + '» بزرگ‌تر از ۱۰ مگابایت است.');
+      const content = await readB64(f);
+      last = await api('POST', '/api/assignments/' + id + '/file', { name: f.name, content, mime: f.type || 'application/octet-stream' });
+    }
+    return last;
+  }
+  const filesLinks = (arr) => (arr && arr.length) ? '<div class="assign-files">📎 ' + arr.map((f) => '<a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>').join(' · ') + '</div>' : '';
+
   async function viewAssignments(view) {
     if (S.me.role === 'admin') return viewAssignmentsAdmin(view);
     return viewAssignmentsWorker(view);
@@ -843,9 +855,12 @@
         '<div class="assign-title">' + esc(a.title) + '</div>' +
         (a.description ? '<div class="assign-desc">' + esc(a.description).replace(/\n/g, '<br>') + '</div>' : '') +
         (a.source ? '<div class="small muted">مرجع: ' + esc(a.source) + '</div>' : '') +
-        (a.status === 'done' ? '<div class="small ok">انجام شد' + (a.done_at ? ' — ' + faDigits(a.done_at) : '') + (a.done_note ? ' | ' + esc(a.done_note) : '') + '</div>' :
+        filesLinks(a.files) +
+        (a.status === 'done' ? '<div class="small ok">انجام شد' + (a.done_at ? ' — ' + faDigits(a.done_at) : '') + (a.done_note ? ' | ' + esc(a.done_note) : '') + '</div>' +
+            '<div class="actions"><button class="btn light sm" data-attach="' + a.id + '">📎 پیوست فایل</button></div>' :
           '<div class="actions">' +
           (a.status === 'new' || a.status === 'seen' ? '<button class="btn light sm" data-start="' + a.id + '">شروع کردم</button>' : '') +
+          '<button class="btn light sm" data-attach="' + a.id + '">📎 پیوست فایل</button>' +
           '<button class="btn sm" data-done="' + a.id + '">✔ انجام شد</button></div>') +
         '</div>';
     };
@@ -862,10 +877,25 @@
     view.onclick = async (e) => {
       const st = e.target.closest('[data-start]');
       if (st) return guard(st, async () => { await api('POST', '/api/assignments/' + st.dataset.start + '/status', { status: 'in_progress' }); await viewAssignmentsWorker(view); refreshAssignmentsBadge(); });
+      const at = e.target.closest('[data-attach]');
+      if (at) {
+        modal('پیوست فایل برای مدیر', '<label>فایل‌ها (حداکثر ۱۰ مگابایت هر کدام)<input type="file" name="files" multiple></label>',
+          { submitText: 'ارسال فایل', onSubmit: async (form) => {
+            const files = Array.from($('[name=files]', form).files || []);
+            if (!files.length) throw new Error('فایلی انتخاب نشده.');
+            toast('در حال آپلود...'); await uploadAssignFiles(at.dataset.attach, files); toast('فایل ارسال شد', 'ok'); await viewAssignmentsWorker(view);
+          } });
+      }
       const dn = e.target.closest('[data-done]');
       if (dn) {
-        modal('ثبت انجام کار', '<label>توضیح (اختیاری)<textarea name="note" rows="3" placeholder="چه کاری انجام شد؟"></textarea></label>',
-          { submitText: 'ثبت انجام', onSubmit: async (form) => { await api('POST', '/api/assignments/' + dn.dataset.done + '/status', { status: 'done', note: $('[name=note]', form).value }); toast('ثبت شد', 'ok'); await viewAssignmentsWorker(view); refreshAssignmentsBadge(); } });
+        modal('ثبت انجام کار', '<label>توضیح (اختیاری)<textarea name="note" rows="3" placeholder="چه کاری انجام شد؟"></textarea></label>' +
+          '<label>پیوست فایل (اختیاری)<input type="file" name="files" multiple></label>',
+          { submitText: 'ثبت انجام', onSubmit: async (form) => {
+            const files = Array.from($('[name=files]', form).files || []);
+            if (files.length) { toast('در حال آپلود فایل...'); await uploadAssignFiles(dn.dataset.done, files); }
+            await api('POST', '/api/assignments/' + dn.dataset.done + '/status', { status: 'done', note: $('[name=note]', form).value });
+            toast('ثبت شد', 'ok'); await viewAssignmentsWorker(view); refreshAssignmentsBadge();
+          } });
       }
     };
   }
@@ -878,13 +908,14 @@
       badge(urgCls(a.urgency), ASSIGN_URGENCY[a.urgency]),
       esc(a.assignee), '<b>' + esc(a.title) + '</b>' + (a.description ? '<div class="small muted">' + esc(a.description).slice(0, 120) + '</div>' : ''),
       a.due_date ? dateFa(a.due_date) : '—', badge(statusCls(a.status), ASSIGN_STATUS[a.status]),
+      (a.files && a.files.length ? a.files.map((f) => '<a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>').join('<br>') : '—'),
       a.status === 'done' ? (a.done_note ? esc(a.done_note) : '✔') : '<button class="btn light sm" data-cancel="' + a.id + '">لغو</button>'
     ]);
     view.innerHTML = '<div class="card"><div class="card-head"><h2>محول کردن کار به کارشناس</h2><span class="spacer"></span>' +
       '<button class="btn" data-new>+ کار جدید</button></div>' +
       '<div class="muted small mb6">کار و اطلاعاتی را که کارشناس لازم دارد این‌جا به او بسپارید؛ در پنل خودش با فوریت و مهلت می‌بیند.</div>' +
-      '<h3>کارهای باز</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', ''], rows(open), { empty: 'کار باز محول‌شده‌ای نیست.' }) +
-      '<h3 class="mt1">همه‌ی کارها</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', ''], rows(list), { empty: 'هنوز کاری محول نشده.', tall: true }) + '</div>';
+      '<h3>کارهای باز</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', 'فایل‌ها', ''], rows(open), { empty: 'کار باز محول‌شده‌ای نیست.' }) +
+      '<h3 class="mt1">همه‌ی کارها</h3>' + table(['فوریت', 'کارشناس', 'کار', 'مهلت', 'وضعیت', 'فایل‌ها', ''], rows(list), { empty: 'هنوز کاری محول نشده.', tall: true }) + '</div>';
 
     const openForm = (preset) => {
       preset = preset || {};
