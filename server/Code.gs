@@ -39,7 +39,7 @@ const SCHEMA = {
   expenses: { cols: ['id', 'jy', 'jm', 'jd', 'kind', 'category', 'project_id', 'amount', 'note', 'created_by', 'status', 'decided_by', 'decided_at', 'decision_note', 'salary_period', 'created_at'], num: ['id', 'jy', 'jm', 'jd', 'project_id', 'amount', 'created_by', 'decided_by'], bool: [] },
   incomes: { cols: ['id', 'jy', 'jm', 'jd', 'kind', 'project_id', 'amount', 'note', 'created_by', 'status', 'decided_by', 'decided_at', 'decision_note', 'created_at'], num: ['id', 'jy', 'jm', 'jd', 'project_id', 'amount', 'created_by', 'decided_by'], bool: [] },
   audit_log: { cols: ['id', 'at', 'user_id', 'action', 'details'], num: ['id', 'user_id'], bool: [] },
-  assignments: { cols: ['id', 'user_id', 'title', 'description', 'urgency', 'due_date', 'status', 'source', 'created_by', 'created_at', 'done_note', 'done_at'], num: ['id', 'user_id', 'created_by'], bool: [] }
+  assignments: { cols: ['id', 'user_id', 'title', 'description', 'urgency', 'due_date', 'status', 'source', 'created_by', 'created_at', 'done_note', 'done_at', 'files'], num: ['id', 'user_id', 'created_by'], bool: [] }
 };
 
 const DEFAULT_CATEGORIES = [
@@ -1032,12 +1032,23 @@ route_('GET', '/api/admin/audit', ADMIN, function (c) {
 const ASSIGN_URGENCY = { high: 'فوری', medium: 'عادی', low: 'کم' };
 const ASSIGN_STATUS = { new: 'جدید', seen: 'دیده شد', in_progress: 'در حال انجام', done: 'انجام شد', cancelled: 'لغو شد' };
 
+function parseFiles_(v) { try { const a = JSON.parse(v || '[]'); return Array.isArray(a) ? a : []; } catch (_) { return []; } }
+function assignmentsFolder_() {
+  const id = PROPS.getProperty('ASSIGN_FOLDER_ID');
+  if (id) { try { return DriveApp.getFolderById(id); } catch (_) { /* rebuild */ } }
+  const parentId = PROPS.getProperty('FOLDER_ID');
+  const parent = parentId ? DriveApp.getFolderById(parentId) : DriveApp.getRootFolder();
+  const f = parent.createFolder('HR Panel — فایل‌های امور محوله');
+  PROPS.setProperty('ASSIGN_FOLDER_ID', f.getId());
+  return f;
+}
 function assignmentRow_(a, names) {
   return {
     id: a.id, user_id: a.user_id, assignee: names[a.user_id] || '?', title: a.title, description: a.description,
     urgency: a.urgency, urgency_label: ASSIGN_URGENCY[a.urgency] || a.urgency, due_date: a.due_date || '',
     status: a.status, status_label: ASSIGN_STATUS[a.status] || a.status, source: a.source || '',
-    created_by: names[a.created_by] || '', created_at: isoLabel_(a.created_at), done_note: a.done_note || '', done_at: isoLabel_(a.done_at)
+    created_by: names[a.created_by] || '', created_at: isoLabel_(a.created_at), done_note: a.done_note || '', done_at: isoLabel_(a.done_at),
+    files: parseFiles_(a.files)
   };
 }
 
@@ -1112,6 +1123,27 @@ route_('GET', '/api/assignments/count', ALL, function (c) {
     return a.user_id === c.user.id && (a.status === 'new' || a.status === 'seen' || a.status === 'in_progress');
   });
   return { open: open.length, unseen: open.filter(function (a) { return a.status === 'new'; }).length };
+});
+
+// کارشناس: پیوست فایل به کار خودش (ذخیره در Drive)
+route_('POST', '/api/assignments/:id/file', ALL, function (c) {
+  const a = byId_('assignments', int_(c.params.id, 'شناسه'));
+  if (!a) throw new HttpError(404, 'کار پیدا نشد.');
+  if (a.user_id !== c.user.id) throw new HttpError(403, 'این کار برای شما نیست.');
+  const name = text_(c.body.name, 'نام فایل', { max: 150 });
+  const b64 = String(c.body.content || '').replace(/\s/g, '');
+  if (!b64) throw bad_('فایل خالی است.');
+  if (b64.length > 14000000) throw bad_('حجم فایل بیش از حد مجاز است (حداکثر حدود ۱۰ مگابایت).');
+  const mime = clean_(c.body.mime) || 'application/octet-stream';
+  const files = parseFiles_(a.files);
+  if (files.length >= 10) throw bad_('حداکثر ۱۰ فایل برای هر کار مجاز است.');
+  const blob = Utilities.newBlob(Utilities.base64Decode(b64), mime, name);
+  const file = assignmentsFolder_().createFile(blob);
+  try { file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW); } catch (_) { /* ignore */ }
+  files.push({ name: name, url: file.getUrl(), at: nowIso_() });
+  update_('assignments', a, { files: JSON.stringify(files) });
+  audit_(c.user.id, 'پیوست فایل به کار محول‌شده', a.title + ' | ' + name);
+  return { files: files };
 });
 
 // کارشناس: تغییر وضعیت کار خودش
