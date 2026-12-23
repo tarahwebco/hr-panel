@@ -118,7 +118,7 @@
   const R = (p) => '/repos/' + CFG.owner + '/' + CFG.repo + p;
 
   /* ===================== پل به پنل مدیریت (کارکرد و مالی) ===================== */
-  const HR_URL = 'https://script.google.com/macros/s/AKfycbyMopVQgJK0WvriFT5_XKyMj5p4CQmrUvCFmaNYAfgW9Szav-4UD5PaQ7ECOY-PPDLHwg/exec';
+  const HR_URL = 'https://script.google.com/macros/s/AKfycbx16BeTDl_LLu0K11z5lelNqvnM4EBJa75DiX-PVrvxmfnaAr0tJqt8VlhKAfzwE8Yb7A/exec';
   const HR_TOK = 'agents_hr_tok';
   const hrToken = () => { try { return sessionStorage.getItem(HR_TOK) || ''; } catch (_) { return ''; } };
   const setHrToken = (t) => { try { if (t) sessionStorage.setItem(HR_TOK, t); else sessionStorage.removeItem(HR_TOK); } catch (_) { /* ignore */ } };
