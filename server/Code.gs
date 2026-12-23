@@ -1385,3 +1385,9 @@ function runContracts_(apply) {
     lock.releaseLock();
   }
 }
+
+// یک‌بار در ویرایشگر Run کنید تا اجازه‌ی اتصال به اینترنت (برای واسطه‌ی GitHub) داده شود.
+function authorizeExternal() {
+  var r = UrlFetchApp.fetch('https://api.github.com', { muteHttpExceptions: true });
+  console.log('مجوز اینترنت داده شد: ' + r.getResponseCode());
+}
