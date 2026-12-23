@@ -86,6 +86,9 @@
   // توکن فقط در حافظه‌ی همین نشست (sessionStorage) نگه داشته می‌شود و با بستن مرورگر پاک می‌شود.
   // نسخه‌ی ماندگارش فقط به شکل رمزنگاری‌شده (AES-GCM با کلید ساخته‌شده از نام کاربری و رمز) در همین دستگاه می‌ماند.
   const SESSION_KEY = 'agents_session_tok';
+  const MODE_KEY = 'agents_mode';
+  const getMode = () => { try { return sessionStorage.getItem(MODE_KEY) || 'owner'; } catch (_) { return 'owner'; } };
+  const setMode = (m) => { try { if (m) sessionStorage.setItem(MODE_KEY, m); else sessionStorage.removeItem(MODE_KEY); } catch (_) { /* ignore */ } };
   const VAULT_KEY = 'agents_vault_v1';
   const OLD_KEY = 'agents_gh_token';
   const getToken = () => { try { return sessionStorage.getItem(SESSION_KEY) || ''; } catch (_) { return ''; } };
@@ -155,7 +158,7 @@
   async function sendToStaff(preset) {
     try { await hrEnsure(); } catch (_) { return; }
     let workers;
-    try { workers = (await hr('GET', '/api/admin/users')).filter((u) => u.active && (u.role === 'employee' || u.role === 'accountant')); }
+    try { workers = await hr('GET', '/api/assignable-users'); }
     catch (e) { setHrToken(''); toast(e.message + ' — دوباره تلاش کنید.', 'err'); return; }
     if (!workers.length) { toast('در پنل مدیریت کارشناسی تعریف نشده است.', 'err'); return; }
     modal('ارسال کار به کارشناس پنل مدیریت',
@@ -176,7 +179,26 @@
       }]]);
   }
 
+  // در حالت «مدیر پیگیری» هیچ توکن GitHub وجود ندارد؛ همه‌چیز از سرور پنل مدیریت رد می‌شود
+  async function ghProxy(path, opt) {
+    opt = opt || {};
+    setBusy(1);
+    let out;
+    try { out = await hr('POST', '/api/gh', { method: opt.method || 'GET', path: path, body: opt.body }); }
+    finally { setBusy(-1); }
+    const status = out.status, text = out.body || '';
+    if (status === 204) return null;
+    if (status === 401) { setHrToken(''); setMode('owner'); renderLogin('نشست شما تمام شد؛ دوباره وارد شوید.'); throw new Error('نشست تمام شد.'); }
+    if (status < 200 || status >= 300) {
+      let msg = 'خطا (' + status + ')';
+      try { const j = JSON.parse(text); if (j.message) msg += ': ' + j.message; } catch (_) { /* ignore */ }
+      const err = new Error(msg); err.status = status; throw err;
+    }
+    if (opt.raw) return text;
+    return text ? JSON.parse(text) : null;
+  }
   async function gh(path, opt) {
+    if (getMode() === 'manager') return ghProxy(path, opt);
     opt = opt || {};
     const headers = {
       Authorization: 'Bearer ' + getToken(),
@@ -460,7 +482,7 @@
       '<div class="spacer"></div><button class="btn sm" id="refresh">↻ به‌روزرسانی</button>' +
       '<a class="btn sm" href="https://github.com/' + CFG.owner + '/' + CFG.repo + '" target="_blank" rel="noopener noreferrer">GitHub</a></header>' +
       '<div class="content" id="view"></div></div></div>';
-    $('#logout').onclick = () => { setToken(''); renderLogin(); };
+    $('#logout').onclick = () => { setToken(''); setHrToken(''); setMode('owner'); renderLogin(); };
     $('#refresh').onclick = (e) => guard(e.currentTarget, async () => { await loadAll(); route(); toast('به‌روز شد', 'ok'); });
     $('#menu-btn').onclick = () => $('#side').classList.toggle('open');
   }
@@ -1095,19 +1117,21 @@
         '<div class="form-row mt"><label>نام کاربری</label><input class="input ltr" id="lg-user" autocomplete="username" style="text-align:left;width:100%"></div>' +
         '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="lg-pass" type="password" autocomplete="current-password" style="text-align:left;width:100%"></div>' +
         '<button class="btn primary" id="login">ورود</button>' +
-        '<p class="small muted mt">رمز را فراموش کرده‌اید یا توکن منقضی شده؟ <a href="#" id="reset">تنظیم دوباره روی این دستگاه</a></p></div></div>';
+        '<p class="small muted mt">رمز را فراموش کرده‌اید یا توکن منقضی شده؟ <a href="#" id="reset">تنظیم دوباره روی این دستگاه</a></p>' +
+        '<hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"><p class="small"><a href="#" id="to-mgr">ورود مدیر پیگیری (با یوزر و رمز)</a></p></div></div>';
       $('#login').onclick = (e) => guard(e.currentTarget, async () => {
         if (failCount >= 5) await new Promise((res) => setTimeout(res, Math.min(30000, 2000 * (failCount - 4))));
         let tok;
         try { tok = await openVault($('#lg-user').value, $('#lg-pass').value); } catch (x) { failCount++; throw x; }
         failCount = 0;
-        setToken(tok);
+        setMode('owner'); setToken(tok);
         try { await boot(); } catch (x) { setToken(''); throw x; }
       });
       $('#lg-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#login').click(); });
       $('#lg-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#lg-pass').focus(); });
       $('#reset').onclick = (e) => { e.preventDefault(); if (confirm('اطلاعات ورود از این دستگاه پاک شود؟ بعد از آن باید توکن را دوباره وارد کنید.')) { clearVault(); renderLogin(); } };
       $('#lg-user').focus();
+      const tm = $('#to-mgr'); if (tm) tm.onclick = (e) => { e.preventDefault(); renderManagerLogin(); };
       return;
     }
     let old = '';
@@ -1119,7 +1143,8 @@
       '<div class="form-row mt"><label>نام کاربری</label><input class="input ltr" id="st-user" autocomplete="username" value="Admin" style="text-align:left;width:100%"></div>' +
       '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="st-pass" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
       '<div class="form-row"><label>تکرار رمز عبور</label><input class="input ltr" id="st-pass2" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
-      '<button class="btn primary" id="setup">ذخیره و ورود</button></div></div>';
+      '<button class="btn primary" id="setup">ذخیره و ورود</button>' +
+      '<hr style="border:0;border-top:1px solid var(--line);margin:1rem 0"><p class="small"><a href="#" id="to-mgr">ورود مدیر پیگیری (با یوزر و رمز)</a></p></div></div>';
     $('#setup').onclick = (e) => guard(e.currentTarget, async () => {
       // فقط حروف و ارقام لاتین و _ ؛ کاراکترهای نامرئی (مثل علامت‌های راست‌به‌چپ) که هنگام کپی همراه می‌آیند حذف می‌شوند
       const tok = (old || $('#st-tok').value).replace(/[^A-Za-z0-9_]/g, '');
@@ -1129,30 +1154,61 @@
       if (!normUser(u)) throw new Error('نام کاربری را وارد کنید.');
       if (pw.length < 8) throw new Error('رمز عبور باید حداقل ۸ کاراکتر باشد.');
       if (pw !== $('#st-pass2').value) throw new Error('رمز عبور و تکرار آن یکی نیستند.');
-      setToken(tok);
+      setMode('owner'); setToken(tok);
       try { await boot(); } catch (x) { setToken(''); throw x; }
       await saveVault(u, pw, tok);
       toast('ورود تنظیم شد. از این به بعد با نام کاربری و رمز وارد شوید.', 'ok');
     });
+    const tm = $('#to-mgr'); if (tm) tm.onclick = (e) => { e.preventDefault(); renderManagerLogin(); };
+  }
+
+  function renderManagerLogin(msg) {
+    $('#modal-root').innerHTML = '';
+    const err = msg ? '<p style="color:var(--bad)">' + esc(msg) + '</p>' : '';
+    $('#app').innerHTML = '<div class="login"><div class="card"><h2>ورود مدیر پیگیری</h2>' + err +
+      '<p class="small muted">با یوزر و رمزی که مدیر به شما داده وارد شوید. این حساب فقط برای پیگیری کارها، تأیید خروجی‌ها، پاسخ به مدیرعامل و سپردن کار به کارشناس‌هاست؛ به ساختار و تنظیمات دسترسی ندارد.</p>' +
+      '<div class="form-row mt"><label>نام کاربری</label><input class="input ltr" id="mg-user" autocomplete="username" style="text-align:left;width:100%"></div>' +
+      '<div class="form-row"><label>رمز عبور</label><input class="input ltr" id="mg-pass" type="password" autocomplete="current-password" style="text-align:left;width:100%"></div>' +
+      '<button class="btn primary" id="mg-login">ورود</button>' +
+      '<p class="small mt"><a href="#" id="to-owner">ورود مدیر ارشد (با توکن)</a></p></div></div>';
+    const doLogin = (e) => guard(e && e.currentTarget, async () => {
+      const u = $('#mg-user').value.trim(), pw = $('#mg-pass').value;
+      if (!u || !pw) throw new Error('نام کاربری و رمز را وارد کنید.');
+      await hr('POST', '/api/login', { username: u, password: pw });
+      try { sessionStorage.setItem('agents_hr_user', u); } catch (_) { /* ignore */ }
+      setMode('manager');
+      try { await boot(); } catch (x) { setHrToken(''); setMode('owner'); throw x; }
+    });
+    $('#mg-login').onclick = doLogin;
+    $('#mg-pass').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+    $('#mg-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#mg-pass').focus(); });
+    $('#to-owner').onclick = (e) => { e.preventDefault(); renderLogin(); };
+    $('#mg-user').focus();
   }
 
   /* ===================== شروع ===================== */
   async function boot() {
-    D.user = await gh('/user');
-    await gh(R(''));
+    if (getMode() === 'manager') {
+      D.user = { login: (sessionStorage.getItem('agents_hr_user') || 'مدیر پیگیری') };
+    } else {
+      D.user = await gh('/user');
+      await gh(R(''));
+    }
     await loadAll();
     renderShell();
     route();
   }
   window.addEventListener('hashchange', () => { if (getToken() && $('#view')) route(); });
   setInterval(async () => {
-    if (!getToken() || !$('#view') || document.hidden || $('#modal-root .drawer-bg') || document.querySelector('body > .drawer-bg')) return;
+    const authed = getMode() === 'manager' ? hrToken() : getToken();
+    if (!authed || !$('#view') || document.hidden || $('#modal-root .drawer-bg') || document.querySelector('body > .drawer-bg')) return;
     const a = document.activeElement;
     if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT')) return;
     try { await loadAll(); route(); } catch (_) { /* ignore */ }
   }, 120000);
 
   document.addEventListener('DOMContentLoaded', () => {
+    if (getMode() === 'manager' && hrToken()) { boot().catch((e) => { setHrToken(''); setMode('owner'); renderLogin(e.message); }); return; }
     if (!getToken()) { renderLogin(); return; }
     boot().catch((e) => { if (getToken()) { setToken(''); renderLogin(e.message); } });
   });
