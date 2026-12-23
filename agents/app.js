@@ -1176,6 +1176,9 @@
       if (!u || !pw) throw new Error('نام کاربری و رمز را وارد کنید.');
       await hr('POST', '/api/login', { username: u, password: pw });
       try { sessionStorage.setItem('agents_hr_user', u); } catch (_) { /* ignore */ }
+      let me;
+      try { me = await hr('GET', '/api/me'); } catch (x) { setHrToken(''); setMode('owner'); throw x; }
+      if (me.user && me.user.must_change_password) { renderManagerChangePw(u, pw); return; }
       setMode('manager');
       try { await boot(); } catch (x) { setHrToken(''); setMode('owner'); throw x; }
     });
@@ -1184,6 +1187,25 @@
     $('#mg-user').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#mg-pass').focus(); });
     $('#to-owner').onclick = (e) => { e.preventDefault(); renderLogin(); };
     $('#mg-user').focus();
+  }
+
+  function renderManagerChangePw(username, currentPw) {
+    $('#modal-root').innerHTML = '';
+    $('#app').innerHTML = '<div class="login"><div class="card"><h2>تعیین رمز جدید</h2>' +
+      '<p class="small muted">این اولین ورود شماست؛ لطفاً یک رمز جدید (حداقل ۸ کاراکتر) انتخاب کنید.</p>' +
+      '<div class="form-row mt"><label>رمز جدید</label><input class="input ltr" id="np1" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
+      '<div class="form-row"><label>تکرار رمز جدید</label><input class="input ltr" id="np2" type="password" autocomplete="new-password" style="text-align:left;width:100%"></div>' +
+      '<button class="btn primary" id="np-save">ذخیره و ورود</button></div></div>';
+    $('#np-save').onclick = (e) => guard(e.currentTarget, async () => {
+      const n1 = $('#np1').value, n2 = $('#np2').value;
+      if (n1.length < 8) throw new Error('رمز جدید باید حداقل ۸ کاراکتر باشد.');
+      if (n1 !== n2) throw new Error('رمز جدید و تکرارش یکی نیستند.');
+      await hr('POST', '/api/me/password', { current: currentPw, next: n1 });
+      setMode('manager');
+      try { await boot(); } catch (x) { setHrToken(''); setMode('owner'); throw x; }
+      toast('رمز تغییر کرد و وارد شدید.', 'ok');
+    });
+    $('#np2').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#np-save').click(); });
   }
 
   /* ===================== شروع ===================== */
