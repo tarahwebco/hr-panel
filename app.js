@@ -4,7 +4,7 @@
   const J = window.Jalali;
   const S = { me: null, today: null, cfg: null };
 
-  const ROLE = { admin: 'مدیر', accountant: 'حسابدار', employee: 'کارشناس' };
+  const ROLE = { admin: 'مدیر', accountant: 'حسابدار', employee: 'کارشناس', manager: 'مدیر پیگیری' };
   const WORK_STATUS = { in_progress: 'در حال انجام', done: 'تکمیل شده' };
   const REC_STATUS = { pending: 'در انتظار تایید', approved: 'تایید شده', rejected: 'رد شده' };
   const PROJECT_STATUS = { active: 'فعال', done: 'پایان‌یافته', stopped: 'متوقف' };
@@ -14,6 +14,7 @@
   const TABS = {
     employee: [['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
     accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من'], ['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
+    manager: [['mgr-info', 'راهنما']],
     admin: [['dashboard', 'داشبورد'], ['approvals', 'تایید رکوردها'], ['worklogs', 'گزارش کارکرد'], ['salary', 'حقوق'],
       ['finance', 'گزارش مالی'], ['budget', 'بودجه پروژه‌ها'], ['entry', 'ثبت هزینه/درآمد'], ['projects', 'پروژه‌ها'],
       ['users', 'کاربران'], ['assignments', 'امور محوله'], ['settings', 'تنظیمات']]
@@ -746,7 +747,7 @@
           esc(ROLE[u.role]), money(u.monthly_salary), u.role !== 'admin' ? faHours(u.month_hours) : '—', u.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
           '<div class="actions"><button class="btn light sm" data-edit="' + u.id + '">ویرایش</button><button class="btn light sm" data-pass="' + u.id + '">رمز جدید</button></div>'])) +
       '<p class="hint">کاربران حذف نمی‌شوند تا سوابقشان بماند؛ برای پایان همکاری، کاربر را غیرفعال کنید. کاربر غیرفعال دیگر نمی‌تواند وارد شود.</p></div>';
-    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — فقط ثبت کارکرد'], ['accountant', 'حسابدار — ثبت هزینه، درآمد و کارکرد خودش'], ['admin', 'مدیر — دسترسی کامل']], v || 'employee') + '</select></label>';
+    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — فقط ثبت کارکرد'], ['accountant', 'حسابدار — ثبت هزینه، درآمد و کارکرد خودش'], ['manager', 'مدیر پیگیری — فقط پنل ایجنت‌ها، بدون دسترسی به ساختار'], ['admin', 'مدیر — دسترسی کامل']], v || 'employee') + '</select></label>';
     $('[data-add]', view).onclick = () => modal('کاربر جدید',
       '<label class="field"><span>نام و نام خانوادگی</span><input name="full_name" required maxlength="100"></label>' +
       '<label class="field"><span>نام کاربری (انگلیسی، برای ورود)</span><input name="username" class="ltr" required pattern="[A-Za-z0-9._\\-]{3,32}" placeholder="ali.rezaei"></label>' +
@@ -914,6 +915,14 @@
       '<div data-duewrap class="hidden">' + dateInput('due', S.today) + '</div>';
   }
 
+  function viewManagerInfo(view) {
+    view.innerHTML = '<div class="card"><h2>مدیر پیگیری</h2>' +
+      '<p>حساب شما برای کار با <b>پنل ایجنت‌ها</b> است، نه این پنل.</p>' +
+      '<p>برای پیگیری کارها، تأیید خروجی‌ها، پاسخ به مدیرعامل و سپردن کار به کارشناس‌ها، این آدرس را باز کنید و با همین یوزر و رمز وارد شوید:</p>' +
+      '<p><a href="https://tarahwebco.github.io/hr-panel/agents/" target="_blank" rel="noopener">https://tarahwebco.github.io/hr-panel/agents/</a></p>' +
+      '<p class="muted small">در آن پنل، گزینه‌ی «ورود مدیر پیگیری» را بزنید.</p></div>';
+  }
+
   const VIEWS = {
     worklog: viewWorklog,
     expense: (v) => expenseForm(v),
@@ -929,6 +938,7 @@
     projects: viewProjects,
     users: viewUsers,
     assignments: viewAssignments,
+    'mgr-info': viewManagerInfo,
     settings: viewSettings
   };
 

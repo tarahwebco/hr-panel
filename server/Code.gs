@@ -367,7 +367,9 @@ function route_(method, pattern, roles, handler) {
   const re = new RegExp('^' + pattern.replace(/:(\w+)/g, function (_, k) { keys.push(k); return '([^/]+)'; }) + '$');
   ROUTES.push({ method: method, re: re, keys: keys, roles: roles, handler: handler });
 }
-const ALL = ['admin', 'accountant', 'employee'];
+const ALL = ['admin', 'accountant', 'employee', 'manager'];
+const MGMT = ['admin', 'manager'];  // مدیر و مدیر پیگیری — اجازه‌ی کار با پنل ایجنت‌ها
+const GH_REPO = 'tarahwebco/agency-os';
 const ADMIN = ['admin'];
 const FINANCE = ['admin', 'accountant'];
 // کسانی که کارکرد روزانه ثبت می‌کنند (حسابدار هم می‌تواند ساعت کارش را ثبت کند)
@@ -672,7 +674,7 @@ function readUserFields_(b, partial) {
   if (!partial || b.full_name !== undefined) out.full_name = text_(b.full_name, 'نام کامل', { max: 100 });
   if (!partial || b.role !== undefined) {
     out.role = clean_(b.role);
-    if (['admin', 'accountant', 'employee'].indexOf(out.role) < 0) throw bad_('نقش کاربر معتبر نیست.');
+    if (['admin', 'accountant', 'employee', 'manager'].indexOf(out.role) < 0) throw bad_('نقش کاربر معتبر نیست.');
   }
   if (!partial || b.monthly_salary !== undefined) out.monthly_salary = int_(b.monthly_salary || 0, 'حقوق ماهانه', { min: 0, max: 1e13 });
   return out;
@@ -1040,7 +1042,7 @@ function assignmentRow_(a, names) {
 }
 
 // مدیر: کار جدید را به یک کارشناس محول می‌کند
-route_('POST', '/api/admin/assignments', ADMIN, function (c) {
+route_('POST', '/api/admin/assignments', MGMT, function (c) {
   const b = c.body;
   const uid = int_(b.user_id, 'کارشناس');
   const u = byId_('users', uid);
@@ -1056,6 +1058,13 @@ route_('POST', '/api/admin/assignments', ADMIN, function (c) {
   });
   audit_(c.user.id, 'محول کردن کار', u.full_name + ' | ' + r.title);
   return { id: r.id };
+});
+
+// مدیر و مدیر پیگیری: فهرست ساده‌ی کارشناس‌ها برای سپردن کار (بدون حقوق)
+route_('GET', '/api/assignable-users', MGMT, function () {
+  return all_('users').filter(function (u) { return u.active && (u.role === 'employee' || u.role === 'accountant'); })
+    .map(function (u) { return { id: u.id, full_name: u.full_name, role: u.role }; })
+    .sort(function (a, b) { return a.full_name.localeCompare(b.full_name, 'fa'); });
 });
 
 // مدیر: فهرست همه‌ی کارهای محول‌شده
@@ -1118,6 +1127,55 @@ route_('POST', '/api/assignments/:id/status', ALL, function (c) {
   audit_(c.user.id, 'به‌روزرسانی کار محول‌شده', a.title + ' | ' + st);
   return { ok: true };
 });
+
+/* ===================== واسطه‌ی GitHub برای مدیر پیگیری ===================== */
+/* مدیر پیگیری یوزر/پسورد دارد و توکن GitHub دستش نیست؛ فقط کارهای مجاز از این‌جا رد می‌شود.
+   توکن GitHub یک‌بار با تابع setGithubToken (در ویرایشگر) ذخیره می‌شود و کاربر هیچ‌وقت آن را نمی‌بیند. */
+
+function ghFetch_(method, path, body) {
+  const token = PROPS.getProperty('GH_PROXY_TOKEN');
+  if (!token) return { status: 500, body: JSON.stringify({ message: 'توکن GitHub در سرور تنظیم نشده است؛ تابع setGithubToken را یک‌بار اجرا کنید.' }) };
+  const opt = {
+    method: method.toLowerCase(), muteHttpExceptions: true, contentType: 'application/json',
+    headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'hr-panel-proxy' }
+  };
+  if (body !== null && body !== undefined && method !== 'GET') opt.payload = JSON.stringify(body);
+  const res = UrlFetchApp.fetch('https://api.github.com' + path, opt);
+  return { status: res.getResponseCode(), body: res.getContentText() };
+}
+
+// فقط این عملیات‌ها مجاز است؛ هر چیز دیگری (ویرایش ساختار، Workflow، فایل‌های .github و .claude و ...) رد می‌شود
+function ghAllowed_(method, path) {
+  const base = '/repos/' + GH_REPO;
+  const clean = path.split('?')[0];
+  if (clean !== base && clean.indexOf(base + '/') !== 0) return false;
+  const rel = clean.slice(base.length);
+  if (method === 'GET') return true; // خواندن امن است و ساختار را تغییر نمی‌دهد
+  if (method === 'PUT' && /^\/pulls\/\d+\/merge$/.test(rel)) return true;              // تأیید خروجی
+  if (method === 'POST' && /^\/issues\/\d+\/comments$/.test(rel)) return true;         // پاسخ / کامنت
+  if (method === 'POST' && rel === '/issues') return true;                              // پروژه یا درخواست جدید
+  if (method === 'PATCH' && /^\/issues\/\d+$/.test(rel)) return true;                   // بستن کار / برچسب
+  if (method === 'POST' && /^\/actions\/workflows\/(agent|ceo)\.yml\/dispatches$/.test(rel)) return true; // اجرای ایجنت
+  if (method === 'PUT' && /^\/contents\/projects\/[^/]+\/inputs\/.+$/.test(rel)) return true; // آپلود فایل فقط در inputs
+  return false;
+}
+
+route_('POST', '/api/gh', MGMT, function (c) {
+  const method = String(c.body.method || 'GET').toUpperCase();
+  const path = String(c.body.path || '');
+  if (!ghAllowed_(method, path)) throw new HttpError(403, 'این عملیات از این سطح دسترسی مجاز نیست.');
+  const r = ghFetch_(method, path, c.body.body);
+  if (method !== 'GET') audit_(c.user.id, 'عملیات GitHub', method + ' ' + path.split('?')[0].slice(('/repos/' + GH_REPO).length));
+  return { status: r.status, body: r.body };
+});
+
+// یک‌بار در ویرایشگر اجرا کنید: توکن را این‌جا بگذارید، Run بزنید، بعد از کد پاکش کنید.
+function setGithubToken() {
+  const TOKEN = '';
+  if (!TOKEN) { console.log('اول در کد، مقدار TOKEN را بگذارید، Run بزنید، بعد پاکش کنید.'); return; }
+  PROPS.setProperty('GH_PROXY_TOKEN', TOKEN.trim());
+  console.log('✅ توکن GitHub ذخیره شد. حالا TOKEN را از کد پاک کنید.');
+}
 
 /* ===================== خروجی اکسل (CSV) و پشتیبان ===================== */
 
