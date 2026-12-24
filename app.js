@@ -17,7 +17,7 @@
     manager: [['mgr-info', 'راهنما']],
     admin: [['dashboard', 'داشبورد'], ['approvals', 'تایید رکوردها'], ['worklogs', 'گزارش کارکرد'], ['salary', 'حقوق'],
       ['finance', 'گزارش مالی'], ['budget', 'بودجه پروژه‌ها'], ['entry', 'ثبت هزینه/درآمد'], ['projects', 'پروژه‌ها'],
-      ['users', 'کاربران'], ['assignments', 'امور محوله'], ['settings', 'تنظیمات']]
+      ['users', 'کاربران'], ['assignments', 'امور محوله'], ['clients', 'کارفرمایان'], ['settings', 'تنظیمات']]
   };
 
   /* ===================== ابزارها ===================== */
@@ -954,6 +954,41 @@
       '<p class="muted small">در آن پنل، گزینه‌ی «ورود مدیر پیگیری» را بزنید.</p></div>';
   }
 
+  async function viewClients(view) {
+    const [clients, slugs] = await Promise.all([api('GET', '/api/admin/clients'), api('GET', '/api/admin/agents-projects').catch(() => [])]);
+    const rows = clients.map((c) => [
+      '<b>' + esc(c.name) + '</b>', c.phone ? '<span class="num ltr">' + esc(c.phone) + '</span>' : '—',
+      c.agents_slug ? esc(c.agents_slug) : badge('warn', 'بدون پروژه'),
+      c.connected ? badge('ok', 'متصل') : badge('neutral', 'کد: ' + esc(c.link_code)),
+      (c.connected && c.agents_slug ? '<button class="btn sm" data-report="' + c.id + '">ارسال گزارش</button> ' : '') +
+      (!c.connected ? '<button class="btn light sm" data-connect="' + c.id + '">اتصال</button> ' : '') +
+      '<button class="btn light sm" data-edit="' + c.id + '">ویرایش</button>'
+    ]);
+    view.innerHTML = '<div class="card"><div class="card-head"><h2>کارفرمایان</h2><span class="spacer"></span><button class="btn" data-new>+ کارفرمای جدید</button></div>' +
+      '<div class="muted small mb6">برای هر کارفرما یک پروژه‌ی پنل ایجنت‌ها تعیین کنید. کارفرما با کد اختصاصی ربات را Start می‌زند تا وصل شود؛ بعد با «ارسال گزارش» وضعیت پروژه و سؤال‌ها را برایش می‌فرستید.</div>' +
+      table(['کارفرما', 'تماس', 'پروژه‌ی ایجنت‌ها', 'وضعیت اتصال', ''], rows, { empty: 'هنوز کارفرمایی ثبت نشده.' }) + '</div>';
+
+    const slugOptions = (sel) => '<label>پروژه‌ی پنل ایجنت‌ها<select name="agents_slug">' + options([['', '— بعداً —']].concat(slugs.map((x) => [x, x])), sel || '') + '</select></label>';
+    const form = (c) => '<label>نام کارفرما / برند<input name="name" required value="' + esc((c && c.name) || '') + '"></label>' +
+      '<label>شماره تماس<input name="phone" class="ltr" value="' + esc((c && c.phone) || '') + '"></label>' + slugOptions(c && c.agents_slug);
+
+    $('[data-new]', view).onclick = () => modal('کارفرمای جدید', form(), { submitText: 'ثبت', onSubmit: async (f) => {
+      const res = await api('POST', '/api/admin/clients', { name: $('[name=name]', f).value, phone: $('[name=phone]', f).value, agents_slug: $('[name=agents_slug]', f).value });
+      toast('کارفرما ثبت شد. کد اتصال: ' + res.link_code, 'ok'); await viewClients(view);
+    } });
+    view.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { const c = clients.find((x) => x.id == b.dataset.edit); modal('ویرایش کارفرما', form(c) + '<label class="check"><input type="checkbox" name="active"' + (c.active ? ' checked' : '') + '> فعال</label>',
+      { submitText: 'ذخیره', onSubmit: async (f) => { await api('PUT', '/api/admin/clients/' + c.id, { name: $('[name=name]', f).value, phone: $('[name=phone]', f).value, agents_slug: $('[name=agents_slug]', f).value, active: $('[name=active]', f).checked }); toast('ذخیره شد', 'ok'); await viewClients(view); } }); });
+    view.querySelectorAll('[data-connect]').forEach((b) => b.onclick = () => { const c = clients.find((x) => x.id == b.dataset.connect);
+      modal('اتصال کارفرما به تلگرام', '<p>کارفرما باید ربات تلگرام <b class="ltr">@tarahweb_agency_bot</b> را باز کند، <b>Start</b> بزند و این کد را بفرستد:</p><p class="code-box">' + esc(c.link_code) + '</p><p class="small muted">بعد از اینکه کارفرما کد را فرستاد، دکمه‌ی زیر را بزنید.</p>',
+        { submitText: 'اتصال را بررسی کن', onSubmit: async () => { await api('POST', '/api/admin/clients/' + c.id + '/connect'); toast('کارفرما وصل شد ✓', 'ok'); await viewClients(view); } }); });
+    view.querySelectorAll('[data-report]').forEach((b) => b.onclick = () => guard(b, async () => {
+      const pv = await api('GET', '/api/admin/clients/' + b.dataset.report + '/preview');
+      modal('ارسال گزارش به کارفرما', '<p class="small muted">متن زیر از وضعیت پروژه ساخته شده؛ می‌توانید ویرایش کنید، سؤال‌ها را کامل کنید و بعد بفرستید.</p>' +
+        '<label>متن گزارش<textarea name="msg" rows="12">' + esc(pv.message) + '</textarea></label>',
+        { wide: true, submitText: 'ارسال به تلگرام کارفرما', onSubmit: async (f) => { await api('POST', '/api/admin/clients/' + b.dataset.report + '/report', { message: $('[name=msg]', f).value }); toast('گزارش برای کارفرما ارسال شد ✓', 'ok'); } });
+    }));
+  }
+
   const VIEWS = {
     worklog: viewWorklog,
     expense: (v) => expenseForm(v),
@@ -970,6 +1005,7 @@
     users: viewUsers,
     assignments: viewAssignments,
     'mgr-info': viewManagerInfo,
+    clients: viewClients,
     settings: viewSettings
   };
 

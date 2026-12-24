@@ -1042,12 +1042,21 @@
       (i.state === 'open' && i.human ? '<button class="btn ok" id="i-done">✔ ثبت انجام کار</button>' : '') +
       (i.state === 'open' && i.agent && RUNNABLE.includes(i.agent) ? '<button class="btn" id="i-run">▶ اجرای دوباره‌ی ایجنت</button>' : '') +
       '<button class="btn" id="i-staff">👤 ارسال به کارشناس</button>' +
+      (i.kind === 'task' || i.kind === 'request' || i.blocked ? '<button class="btn" id="i-askclient">' + (i.labels.includes('ask-client') ? '✓ در گزارش کارفرما' : '🔔 برای کارفرما') + '</button>' : '') +
       '<a class="btn" href="' + esc(i.url) + '" target="_blank" rel="noopener noreferrer">در GitHub</a></div>';
     drawer(head, '<div class="empty">در حال بارگذاری...</div>');
     const d = $('#i-done'), r = $('#i-run');
     if (r) r.onclick = () => runAgentModal(i.agent, i.n);
     const stf = $('#i-staff');
     if (stf) stf.onclick = () => sendToStaff({ title: cleanTitle(i.title), description: 'مربوط به: ' + cleanTitle(i.title) + ' (' + projName(i.project) + ')\n\n', source: 'کار #' + i.n + ' — ' + i.url });
+    const ac = $('#i-askclient');
+    if (ac) ac.onclick = (e) => guard(e.currentTarget, async () => {
+      const has = i.labels.includes('ask-client');
+      const labels = has ? i.labels.filter((l) => l !== 'ask-client') : i.labels.concat(['ask-client']);
+      await gh(R('/issues/' + i.n), { method: 'PATCH', body: { labels } });
+      toast(has ? 'از گزارش کارفرما برداشته شد.' : 'برای گزارش کارفرما نشان‌دار شد.', 'ok');
+      await loadAll(); closeDrawer(true); openItem(i.n);
+    });
     if (d) d.onclick = () => modal('ثبت انجام کار',
       '<div class="form-row"><label>چه کاری انجام شد؟ (اطلاعات دریافتی را همین‌جا بنویسید؛ رمز و اطلاعات ورود ننویسید)</label><textarea class="input" id="done-text" rows="8"></textarea></div><div class="form-row">' + fileInput('done-files') + '</div><div class="form-row"><label>زمان صرف‌شده (ساعت)</label><input class="input" id="done-h" style="max-width:140px" placeholder="۲"></div>',
       [['ثبت و بستن کار', 'ok', async () => {
