@@ -1238,6 +1238,13 @@ function tgUpdates_() {
 
 // هر پیام تلگرام این‌جا می‌آید؛ اگر متنش کد یک کارفرما باشد، خودکار وصلش می‌کند
 function telegramWebhook_(update) {
+  // جلوگیری از پردازش تکراری: تلگرام گاهی یک پیام را چند بار می‌فرستد
+  const cache = CacheService.getScriptCache();
+  if (update.update_id !== undefined) {
+    const uk = 'tgu_' + update.update_id;
+    if (cache.get(uk)) return;
+    cache.put(uk, '1', 1200);
+  }
   const m = update.message || update.edited_message;
   if (!m || !m.chat) return;
   const chat = m.chat.id;
@@ -1247,7 +1254,7 @@ function telegramWebhook_(update) {
   const lock = LockService.getScriptLock();
   try { lock.waitLock(20000); } catch (_) { return; }
   try {
-    if (/^\/?START$/i.test(raw) || /^\/?START/i.test(text)) {
+    if (/^\/?START$/i.test(raw)) {
       try { tgSend_(chat, 'سلام 👋 کد اختصاصی پروژه‌تان را که از آژانس گرفته‌اید همین‌جا بفرستید.'); } catch (_) { /* ignore */ }
       return;
     }
@@ -1259,11 +1266,15 @@ function telegramWebhook_(update) {
       if (text === code || text.indexOf(code) >= 0) hit = c;
     });
     if (hit) {
-      if (String(hit.tg_chat_id) !== String(chat)) update_('clients', hit, { tg_chat_id: String(chat) });
-      audit_(null, 'اتصال خودکار کارفرما', hit.name);
-      try { tgSend_(chat, '✅ درست بود. شما به گزارش پروژه‌ی «' + hit.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
+      const already = String(hit.tg_chat_id) === String(chat);
+      if (!already) {
+        update_('clients', hit, { tg_chat_id: String(chat) });
+        audit_(null, 'اتصال خودکار کارفرما', hit.name);
+        try { tgSend_(chat, '✅ درست بود. شما به گزارش پروژه‌ی «' + hit.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
+      }
+      // اگر از قبل وصل بوده، دوباره پیام نمی‌دهیم
     } else {
-      try { tgSend_(chat, '❌ این کد درست نیست (' + clients.length + ' کارفرما در سامانه ثبت شده). کد را دوباره بررسی کنید و بفرستید.'); } catch (_) { /* ignore */ }
+      try { tgSend_(chat, '❌ این کد درست نیست. کد را دوباره بررسی کنید و بفرستید.'); } catch (_) { /* ignore */ }
     }
   } finally { try { lock.releaseLock(); } catch (_) { /* ignore */ } }
 }
