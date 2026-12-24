@@ -384,6 +384,11 @@ function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); }
   catch (_) { return json_({ ok: false, status: 400, error: 'درخواست نامعتبر.' }); }
+  // پیام‌های وبهوک تلگرام (اتصال خودکار کارفرما)
+  if (req && (req.update_id !== undefined || req.message || req.edited_message)) {
+    try { telegramWebhook_(req); } catch (err) { console.error(err && err.stack ? err.stack : err); }
+    return json_({ ok: true });
+  }
   try {
     return json_(Object.assign({ ok: true }, handle_(req)));
   } catch (err) {
@@ -1231,6 +1236,40 @@ function tgUpdates_() {
   try { return JSON.parse(res.getContentText()).result || []; } catch (_) { return []; }
 }
 
+// هر پیام تلگرام این‌جا می‌آید؛ اگر متنش کد یک کارفرما باشد، خودکار وصلش می‌کند
+function telegramWebhook_(update) {
+  const m = update.message || update.edited_message;
+  if (!m || !m.text || !m.chat) return;
+  const text = String(m.text).toUpperCase();
+  const chat = m.chat.id;
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(15000)) return;
+  try {
+    let hit = null;
+    all_('clients').forEach(function (c) { if (c.active && c.link_code && text.indexOf(String(c.link_code).toUpperCase()) >= 0) hit = c; });
+    if (hit) {
+      if (String(hit.tg_chat_id) !== String(chat)) update_('clients', hit, { tg_chat_id: String(chat) });
+      audit_(null, 'اتصال خودکار کارفرما', hit.name);
+      try { tgSend_(chat, '✅ شما به سامانه‌ی گزارش پروژه‌ی «' + hit.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
+    } else if (/^\/?start\b/i.test(m.text) || !hit) {
+      try { tgSend_(chat, 'سلام 👋 برای دریافت گزارش پروژه، کدی را که از آژانس گرفته‌اید همین‌جا بفرستید.'); } catch (_) { /* ignore */ }
+    }
+  } finally { lock.releaseLock(); }
+}
+
+// یک‌بار در ویرایشگر اجرا کنید تا اتصال خودکار (وبهوک) روشن شود. بعد از هر New deployment دوباره اجرا کنید.
+function setTelegramWebhook() {
+  const url = ScriptApp.getService().getUrl();
+  if (!url) { console.log('اول سامانه را به‌صورت Web app دیپلوی کنید.'); return; }
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken_() + '/setWebhook?url=' + encodeURIComponent(url), { muteHttpExceptions: true });
+  console.log('آدرس وبهوک: ' + url);
+  console.log(res.getContentText());
+}
+function deleteTelegramWebhook() {
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken_() + '/deleteWebhook', { muteHttpExceptions: true });
+  console.log(res.getContentText());
+}
+
 // خواندن متن یک فایل از ریپوی ایجنت‌ها از طریق واسطه‌ی GitHub
 function ghFileText_(path) {
   const r = ghFetch_('GET', path, null);
@@ -1294,18 +1333,16 @@ route_('PUT', '/api/admin/clients/:id', MGMT, function (c) {
 route_('POST', '/api/admin/clients/:id/connect', MGMT, function (c) {
   const cl = byId_('clients', int_(c.params.id, 'شناسه'));
   if (!cl) throw new HttpError(404, 'کارفرما پیدا نشد.');
-  const code = String(cl.link_code).toUpperCase();
-  const ups = tgUpdates_();
-  let chat = null;
-  ups.forEach(function (u) {
-    const m = u.message || u.edited_message || {};
-    if (m.text && String(m.text).toUpperCase().indexOf(code) >= 0 && m.chat) chat = m.chat.id;
-  });
-  if (!chat) throw bad_('پیامی با کد ' + code + ' از کارفرما پیدا نشد. کارفرما باید ربات را باز کند، Start بزند و این کد را بفرستد؛ بعد دوباره «اتصال» را بزنید. (کد تا چند دقیقه معتبر است.)');
-  update_('clients', cl, { tg_chat_id: String(chat) });
-  try { tgSend_(chat, '✅ شما به سامانه‌ی گزارش پروژه‌ی «' + cl.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
-  audit_(c.user.id, 'اتصال کارفرما به تلگرام', cl.name);
-  return { connected: true };
+  // اتصال خودکار با وبهوک انجام می‌شود؛ این‌جا فقط وضعیت فعلی را برمی‌گردانیم
+  if (cl.tg_chat_id) return { connected: true };
+  // اگر وبهوک روشن نباشد، به‌عنوان پشتیبان از getUpdates استفاده می‌کنیم
+  try {
+    const code = String(cl.link_code).toUpperCase();
+    let chat = null;
+    tgUpdates_().forEach(function (u) { const m = u.message || u.edited_message || {}; if (m.text && String(m.text).toUpperCase().indexOf(code) >= 0 && m.chat) chat = m.chat.id; });
+    if (chat) { update_('clients', cl, { tg_chat_id: String(chat) }); audit_(c.user.id, 'اتصال کارفرما', cl.name); return { connected: true }; }
+  } catch (_) { /* وبهوک روشن است */ }
+  return { connected: false };
 });
 
 // پیش‌نمایش گزارش (خلاصه‌ی وضعیت + سؤال‌ها) برای ویرایش قبل از ارسال
