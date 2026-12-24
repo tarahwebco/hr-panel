@@ -39,7 +39,8 @@ const SCHEMA = {
   expenses: { cols: ['id', 'jy', 'jm', 'jd', 'kind', 'category', 'project_id', 'amount', 'note', 'created_by', 'status', 'decided_by', 'decided_at', 'decision_note', 'salary_period', 'created_at'], num: ['id', 'jy', 'jm', 'jd', 'project_id', 'amount', 'created_by', 'decided_by'], bool: [] },
   incomes: { cols: ['id', 'jy', 'jm', 'jd', 'kind', 'project_id', 'amount', 'note', 'created_by', 'status', 'decided_by', 'decided_at', 'decision_note', 'created_at'], num: ['id', 'jy', 'jm', 'jd', 'project_id', 'amount', 'created_by', 'decided_by'], bool: [] },
   audit_log: { cols: ['id', 'at', 'user_id', 'action', 'details'], num: ['id', 'user_id'], bool: [] },
-  assignments: { cols: ['id', 'user_id', 'title', 'description', 'urgency', 'due_date', 'status', 'source', 'created_by', 'created_at', 'done_note', 'done_at', 'files'], num: ['id', 'user_id', 'created_by'], bool: [] }
+  assignments: { cols: ['id', 'user_id', 'title', 'description', 'urgency', 'due_date', 'status', 'source', 'created_by', 'created_at', 'done_note', 'done_at', 'files'], num: ['id', 'user_id', 'created_by'], bool: [] },
+  clients: { cols: ['id', 'name', 'phone', 'agents_slug', 'link_code', 'tg_chat_id', 'active', 'created_at'], num: ['id'], bool: ['active'] }
 };
 
 const DEFAULT_CATEGORIES = [
@@ -1208,6 +1209,129 @@ function setGithubToken() {
   PROPS.setProperty('GH_PROXY_TOKEN', TOKEN.trim());
   console.log('✅ توکن GitHub ذخیره شد. حالا TOKEN را از کد پاک کنید.');
 }
+
+/* ===================== گزارش به کارفرما (تلگرام) ===================== */
+
+function setTelegramToken() {
+  const TOKEN = '';
+  if (!TOKEN) { console.log('اول در کد، TOKEN ربات تلگرام را بگذارید، Run بزنید، بعد پاکش کنید.'); return; }
+  PROPS.setProperty('TELEGRAM_BOT_TOKEN', TOKEN.trim());
+  console.log('✅ توکن ربات تلگرام ذخیره شد. حالا TOKEN را از کد پاک کنید.');
+}
+
+function tgToken_() { const t = PROPS.getProperty('TELEGRAM_BOT_TOKEN'); if (!t) throw bad_('توکن ربات تلگرام در سرور تنظیم نشده است؛ تابع setTelegramToken را اجرا کنید.'); return t; }
+function tgSend_(chatId, text) {
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken_() + '/sendMessage',
+    { method: 'post', muteHttpExceptions: true, payload: { chat_id: String(chatId), text: text.slice(0, 4000), disable_web_page_preview: 'true' } });
+  const code = res.getResponseCode();
+  if (code >= 300) { let m = ''; try { m = JSON.parse(res.getContentText()).description || ''; } catch (_) { /* ignore */ } throw bad_('ارسال تلگرام ناموفق بود (' + code + '): ' + m); }
+}
+function tgUpdates_() {
+  const res = UrlFetchApp.fetch('https://api.telegram.org/bot' + tgToken_() + '/getUpdates?limit=100', { muteHttpExceptions: true });
+  try { return JSON.parse(res.getContentText()).result || []; } catch (_) { return []; }
+}
+
+// خواندن متن یک فایل از ریپوی ایجنت‌ها از طریق واسطه‌ی GitHub
+function ghFileText_(path) {
+  const r = ghFetch_('GET', path, null);
+  if (r.status >= 300) return '';
+  try { const j = JSON.parse(r.body); if (!j.content) return ''; return Utilities.newBlob(Utilities.base64Decode(j.content.replace(/\s/g, ''))).getDataAsString('UTF-8'); }
+  catch (_) { return ''; }
+}
+
+// خلاصه‌ی وضعیت پروژه + سؤال‌های علامت‌خورده برای کارفرما (برچسب ask-client)
+function projectBrief_(slug) {
+  const status = ghFileText_('/repos/' + GH_REPO + '/contents/projects/' + encodeURIComponent(slug) + '/status.md');
+  const lines = status.split('\n').map(function (l) { return l.replace(/\r/, ''); });
+  const summary = lines.filter(function (l) { return /^\s*-\s*\*\*(وضعیت کلی|پیشرفت|آخرین به‌روزرسانی)/.test(l); })
+    .map(function (l) { return l.replace(/^\s*-\s*/, '').replace(/\*\*/g, ''); });
+  let questions = [];
+  const r = ghFetch_('GET', '/repos/' + GH_REPO + '/issues?state=open&per_page=50&labels=' + encodeURIComponent('p:' + slug + ',ask-client'), null);
+  if (r.status < 300) { try { questions = (JSON.parse(r.body) || []).filter(function (i) { return !i.pull_request; }).map(function (i) { return String(i.title).replace(/^\[[^\]]+\]\s*/, ''); }); } catch (_) { /* ignore */ } }
+  return { summary: summary, questions: questions, found: !!status };
+}
+
+function clientRow_(c) {
+  return { id: c.id, name: c.name, phone: c.phone || '', agents_slug: c.agents_slug || '', link_code: c.link_code,
+    connected: !!(c.tg_chat_id && String(c.tg_chat_id).trim()), active: c.active };
+}
+
+route_('GET', '/api/admin/clients', MGMT, function () {
+  return all_('clients').sort(function (a, b) { return (b.active - a.active) || a.name.localeCompare(b.name, 'fa'); }).map(clientRow_);
+});
+
+// فهرست پروژه‌های پنل ایجنت‌ها برای انتخاب (slug ها)
+route_('GET', '/api/admin/agents-projects', MGMT, function () {
+  const r = ghFetch_('GET', '/repos/' + GH_REPO + '/contents/projects', null);
+  if (r.status >= 300) return [];
+  try { return (JSON.parse(r.body) || []).filter(function (d) { return d.type === 'dir' && d.name.charAt(0) !== '_'; }).map(function (d) { return d.name; }); }
+  catch (_) { return []; }
+});
+
+route_('POST', '/api/admin/clients', MGMT, function (c) {
+  const name = text_(c.body.name, 'نام کارفرما', { max: 120 });
+  const code = 'K' + Utilities.getUuid().replace(/[^A-Za-z0-9]/g, '').slice(0, 6).toUpperCase();
+  const r = insert_('clients', { name: name, phone: text_(c.body.phone, 'شماره تماس', { max: 40, required: false }),
+    agents_slug: text_(c.body.agents_slug, 'پروژه', { max: 80, required: false }), link_code: code, tg_chat_id: '', active: true, created_at: nowIso_() });
+  audit_(c.user.id, 'افزودن کارفرما', name);
+  return { id: r.id, link_code: code };
+});
+
+route_('PUT', '/api/admin/clients/:id', MGMT, function (c) {
+  const cl = byId_('clients', int_(c.params.id, 'شناسه'));
+  if (!cl) throw new HttpError(404, 'کارفرما پیدا نشد.');
+  const b = c.body, patch = {};
+  if (b.name !== undefined) patch.name = text_(b.name, 'نام کارفرما', { max: 120 });
+  if (b.phone !== undefined) patch.phone = text_(b.phone, 'شماره تماس', { max: 40, required: false });
+  if (b.agents_slug !== undefined) patch.agents_slug = text_(b.agents_slug, 'پروژه', { max: 80, required: false });
+  if (b.active !== undefined) patch.active = !!b.active;
+  update_('clients', cl, patch);
+  audit_(c.user.id, 'ویرایش کارفرما', cl.name);
+  return { ok: true };
+});
+
+// اتصال: در پیام‌های تازه‌ی ربات، پیامی که کد این کارفرما را دارد پیدا و chat_id را ثبت کن
+route_('POST', '/api/admin/clients/:id/connect', MGMT, function (c) {
+  const cl = byId_('clients', int_(c.params.id, 'شناسه'));
+  if (!cl) throw new HttpError(404, 'کارفرما پیدا نشد.');
+  const code = String(cl.link_code).toUpperCase();
+  const ups = tgUpdates_();
+  let chat = null;
+  ups.forEach(function (u) {
+    const m = u.message || u.edited_message || {};
+    if (m.text && String(m.text).toUpperCase().indexOf(code) >= 0 && m.chat) chat = m.chat.id;
+  });
+  if (!chat) throw bad_('پیامی با کد ' + code + ' از کارفرما پیدا نشد. کارفرما باید ربات را باز کند، Start بزند و این کد را بفرستد؛ بعد دوباره «اتصال» را بزنید. (کد تا چند دقیقه معتبر است.)');
+  update_('clients', cl, { tg_chat_id: String(chat) });
+  try { tgSend_(chat, '✅ شما به سامانه‌ی گزارش پروژه‌ی «' + cl.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
+  audit_(c.user.id, 'اتصال کارفرما به تلگرام', cl.name);
+  return { connected: true };
+});
+
+// پیش‌نمایش گزارش (خلاصه‌ی وضعیت + سؤال‌ها) برای ویرایش قبل از ارسال
+route_('GET', '/api/admin/clients/:id/preview', MGMT, function (c) {
+  const cl = byId_('clients', int_(c.params.id, 'شناسه'));
+  if (!cl) throw new HttpError(404, 'کارفرما پیدا نشد.');
+  if (!cl.agents_slug) throw bad_('برای این کارفرما پروژه‌ی پنل ایجنت‌ها تعیین نشده است.');
+  const b = projectBrief_(cl.agents_slug);
+  const t = J.today();
+  let msg = 'سلام؛ گزارش پروژه‌ی «' + cl.name + '» — ' + J.key(t.jy, t.jm, t.jd) + '\n';
+  if (b.summary.length) msg += '\nوضعیت پروژه:\n' + b.summary.map(function (x) { return '• ' + x; }).join('\n') + '\n';
+  if (b.questions.length) msg += '\nنیازمندی‌ها و سؤال‌های ما از شما:\n' + b.questions.map(function (x) { return '• ' + x; }).join('\n') + '\n';
+  else msg += '\nنیازمندی‌ها و سؤال‌های ما از شما:\n• (در صورت وجود این‌جا بنویسید)\n';
+  msg += '\nبا احترام.';
+  return { message: msg, connected: clientRow_(cl).connected, found: b.found };
+});
+
+route_('POST', '/api/admin/clients/:id/report', MGMT, function (c) {
+  const cl = byId_('clients', int_(c.params.id, 'شناسه'));
+  if (!cl) throw new HttpError(404, 'کارفرما پیدا نشد.');
+  if (!cl.tg_chat_id) throw bad_('این کارفرما هنوز به تلگرام وصل نشده است.');
+  const message = text_(c.body.message, 'متن گزارش', { max: 3800 });
+  tgSend_(cl.tg_chat_id, message);
+  audit_(c.user.id, 'ارسال گزارش به کارفرما', cl.name);
+  return { ok: true };
+});
 
 /* ===================== خروجی اکسل (CSV) و پشتیبان ===================== */
 

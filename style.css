@@ -229,3 +229,5 @@ label.check input { width: auto; }
 
 .assign-files { font-size: .82rem; margin: .35rem 0; }
 .assign-files a { margin-inline-end: .3rem; }
+
+.code-box { font-family: monospace; font-size: 1.3rem; letter-spacing: 2px; background: var(--bg, #f3f5f9); border: 1px dashed var(--line); border-radius: 8px; padding: .6rem; text-align: center; direction: ltr; }
