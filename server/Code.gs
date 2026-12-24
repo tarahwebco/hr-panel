@@ -1239,22 +1239,33 @@ function tgUpdates_() {
 // هر پیام تلگرام این‌جا می‌آید؛ اگر متنش کد یک کارفرما باشد، خودکار وصلش می‌کند
 function telegramWebhook_(update) {
   const m = update.message || update.edited_message;
-  if (!m || !m.text || !m.chat) return;
-  const text = String(m.text).toUpperCase();
+  if (!m || !m.chat) return;
   const chat = m.chat.id;
+  const raw = m.text ? String(m.text).trim() : '';
+  if (!raw) return;
+  const text = raw.toUpperCase().replace(/[\u200c\u200f\u200e\s]/g, '');
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(15000)) return;
+  try { lock.waitLock(20000); } catch (_) { return; }
   try {
+    if (/^\/?START$/i.test(raw) || /^\/?START/i.test(text)) {
+      try { tgSend_(chat, 'سلام 👋 کد اختصاصی پروژه‌تان را که از آژانس گرفته‌اید همین‌جا بفرستید.'); } catch (_) { /* ignore */ }
+      return;
+    }
+    const clients = all_('clients');
     let hit = null;
-    all_('clients').forEach(function (c) { if (c.active && c.link_code && text.indexOf(String(c.link_code).toUpperCase()) >= 0) hit = c; });
+    clients.forEach(function (c) {
+      if (!c.link_code) return;
+      const code = String(c.link_code).toUpperCase().replace(/\s/g, '');
+      if (text === code || text.indexOf(code) >= 0) hit = c;
+    });
     if (hit) {
       if (String(hit.tg_chat_id) !== String(chat)) update_('clients', hit, { tg_chat_id: String(chat) });
       audit_(null, 'اتصال خودکار کارفرما', hit.name);
-      try { tgSend_(chat, '✅ شما به سامانه‌ی گزارش پروژه‌ی «' + hit.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
-    } else if (/^\/?start\b/i.test(m.text) || !hit) {
-      try { tgSend_(chat, 'سلام 👋 برای دریافت گزارش پروژه، کدی را که از آژانس گرفته‌اید همین‌جا بفرستید.'); } catch (_) { /* ignore */ }
+      try { tgSend_(chat, '✅ درست بود. شما به گزارش پروژه‌ی «' + hit.name + '» وصل شدید. از این پس وضعیت پروژه این‌جا برایتان ارسال می‌شود.'); } catch (_) { /* ignore */ }
+    } else {
+      try { tgSend_(chat, '❌ این کد درست نیست (' + clients.length + ' کارفرما در سامانه ثبت شده). کد را دوباره بررسی کنید و بفرستید.'); } catch (_) { /* ignore */ }
     }
-  } finally { lock.releaseLock(); }
+  } finally { try { lock.releaseLock(); } catch (_) { /* ignore */ } }
 }
 
 // یک‌بار در ویرایشگر اجرا کنید تا اتصال خودکار (وبهوک) روشن شود. بعد از هر New deployment دوباره اجرا کنید.
