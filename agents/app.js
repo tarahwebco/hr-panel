@@ -30,6 +30,7 @@
     ['projects', 'پروژه‌ها', '▦'],
     ['agents', 'ایجنت‌ها', '◉'],
     ['reports', 'گزارش‌های مدیر', '✎'],
+    ['clients', 'کارفرمایان', '📣'],
     ['new', 'درخواست جدید', '＋'],
     ['activity', 'فعالیت لحظه‌ای', '⟳']
   ];
@@ -502,7 +503,7 @@
     const V = $('#view');
     if (!V) return;
     closeDrawer(true);
-    const views = { dashboard: viewDashboard, outputs: viewOutputs, tasks: viewTasks, projects: viewProjects, project: viewProject, agents: viewAgents, reports: viewReports, new: viewNew, activity: viewActivity };
+    const views = { dashboard: viewDashboard, outputs: viewOutputs, tasks: viewTasks, projects: viewProjects, project: viewProject, agents: viewAgents, reports: viewReports, clients: viewClients, new: viewNew, activity: viewActivity };
     if (view === 'item') { viewDashboard(V); openItem(+id); return; }
     (views[view] || viewDashboard)(V, q, id);
     if (q.open) openItem(+q.open);
@@ -861,6 +862,57 @@
         await loadAll(); location.hash = '#/item/' + r.number;
       });
     }
+  }
+
+  /* ===================== کارفرمایان (گزارش به کارفرما) ===================== */
+  async function viewClients(V) {
+    setTitle('کارفرمایان');
+    V.innerHTML = '<div class="card"><div class="empty">در حال اتصال به پنل مدیریت...</div></div>';
+    try { await hrEnsure(); } catch (_) { V.innerHTML = '<div class="card"><div class="empty">برای کار با کارفرمایان باید به پنل مدیریت وارد شوید.</div></div>'; return; }
+    let clients;
+    try { clients = await hr('GET', '/api/admin/clients'); } catch (e) { setHrToken(''); V.innerHTML = '<div class="card"><div class="empty">' + esc(e.message) + '</div></div>'; return; }
+    const rowFor = (c) => '<div class="item" data-client="' + c.id + '"><span class="agent-dot" style="background:' + (c.connected ? 'var(--ok)' : '#98a2b3') + '"></span>' +
+      '<div class="title">' + esc(c.name) + '</div><div class="side-r">' + (c.connected ? badge('b-ok', 'متصل') : badge('b-warn', 'کد: ' + esc(c.link_code))) + '</div>' +
+      '<div class="meta">' + (c.agents_slug ? '<span>📁 ' + esc(projName(c.agents_slug)) + '</span>' : '<span>بدون پروژه</span>') + (c.phone ? '<span class="num ltr">' + esc(c.phone) + '</span>' : '') + '</div></div>';
+    let h = '<div class="card"><div class="filters" style="justify-content:space-between"><div class="small muted">گزارش وضعیت پروژه و سؤال‌ها را به تلگرام کارفرما می‌فرستید. کارفرما با کد اختصاصی، ربات را Start می‌زند و کد را می‌فرستد تا خودکار وصل شود.</div>' +
+      '<button class="btn primary" id="c-new">+ کارفرمای جدید</button></div></div>';
+    h += clients.length ? '<div class="list mt">' + clients.map(rowFor).join('') + '</div>' : '<div class="card mt empty">هنوز کارفرمایی ثبت نشده.</div>';
+    V.innerHTML = h;
+    $('#c-new', V).onclick = () => clientForm(null);
+    $$('[data-client]', V).forEach((el) => el.onclick = () => { const c = clients.find((x) => x.id == el.dataset.client); openClient(c); });
+  }
+  async function projectSlugs() { try { return await hr('GET', '/api/admin/agents-projects'); } catch (_) { return D.projects.map((p) => p.slug); } }
+  async function clientForm(c) {
+    const slugs = await projectSlugs();
+    const opts = (sel) => '<option value="">— بعداً —</option>' + slugs.map((x) => '<option value="' + esc(x) + '"' + (sel === x ? ' selected' : '') + '>' + esc(projName(x)) + '</option>').join('');
+    modal(c ? 'ویرایش کارفرما' : 'کارفرمای جدید',
+      '<div class="form-row"><label>نام کارفرما / برند</label><input class="input" id="cf-name" value="' + esc(c ? c.name : '') + '"></div>' +
+      '<div class="form-row"><label>شماره تماس</label><input class="input ltr" id="cf-phone" value="' + esc(c ? c.phone : '') + '"></div>' +
+      '<div class="form-row"><label>پروژه‌ی مرتبط</label><select class="input" id="cf-slug">' + opts(c ? c.agents_slug : '') + '</select></div>',
+      [[c ? 'ذخیره' : 'ثبت', 'primary', async () => {
+        const body = { name: $('#cf-name').value, phone: $('#cf-phone').value, agents_slug: $('#cf-slug').value };
+        if (!body.name.trim()) throw new Error('نام کارفرما لازم است.');
+        if (c) { await hr('PUT', '/api/admin/clients/' + c.id, body); toast('ذخیره شد', 'ok'); }
+        else { const res = await hr('POST', '/api/admin/clients', body); toast('کارفرما ثبت شد. کد اتصال: ' + res.link_code, 'ok'); }
+        route(); return true;
+      }]]);
+  }
+  function openClient(c) {
+    const body = '<div class="chips" style="margin-bottom:.8rem">' + (c.connected ? badge('b-ok', 'به تلگرام متصل') : badge('b-warn', 'هنوز وصل نشده')) +
+      (c.agents_slug ? badge('', 'پروژه: ' + projName(c.agents_slug)) : badge('b-bad', 'پروژه تعیین نشده')) + (c.phone ? '<span class="small muted num ltr">' + esc(c.phone) + '</span>' : '') + '</div>' +
+      (!c.connected ? '<div class="card summary-card"><b>کد اتصال کارفرما</b><p>این کد را به کارفرما بدهید. کارفرما ربات <b class="ltr">@tarahweb_agency_bot</b> را باز می‌کند، Start می‌زند و این کد را می‌فرستد؛ خودکار وصل می‌شود:</p><p style="font-family:monospace;font-size:1.4rem;text-align:center;letter-spacing:2px;direction:ltr">' + esc(c.link_code) + '</p></div>' : '');
+    const head = '<div style="display:flex;gap:.5rem;align-items:flex-start"><div style="flex:1"><h3>' + esc(c.name) + '</h3></div><button class="btn sm" data-close>✕</button></div>' +
+      '<div class="actions">' + (c.connected && c.agents_slug ? '<button class="btn ok" id="c-report">✉ ارسال گزارش به کارفرما</button>' : '') +
+      '<button class="btn" id="c-edit">ویرایش</button></div>';
+    drawer(head, body);
+    $('#c-edit').onclick = () => { closeDrawer(true); clientForm(c); };
+    const rep = $('#c-report');
+    if (rep) rep.onclick = () => guard(rep, async () => {
+      const pv = await hr('GET', '/api/admin/clients/' + c.id + '/preview');
+      modal('ارسال گزارش به کارفرما', '<p class="small muted">متن از وضعیت پروژه ساخته شده؛ ویرایش کنید، سؤال‌ها را کامل کنید و بفرستید.</p>' +
+        '<div class="form-row"><textarea class="input" id="rep-msg" rows="12">' + esc(pv.message) + '</textarea></div>',
+        [['ارسال به تلگرام کارفرما', 'primary', async () => { const t = $('#rep-msg').value.trim(); if (!t) throw new Error('متن خالی است.'); await hr('POST', '/api/admin/clients/' + c.id + '/report', { message: t }); toast('گزارش برای کارفرما ارسال شد ✓', 'ok'); return true; }]]);
+    });
   }
 
   /* ===================== فعالیت ===================== */
