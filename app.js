@@ -25,8 +25,6 @@
     ['مالی', [['approvals', 'تایید رکوردها', '✓'], ['entry', 'ثبت هزینه/درآمد', '±'], ['finance', 'گزارش مالی', '📊'], ['budget', 'بودجه پروژه‌ها', '🎯']]],
     ['', [['settings', 'تنظیمات', '⚙']]]
   ];
-  // مدیر پیگیری کارکرد روزانه‌ی خودش را هم ثبت می‌کند؛ صاحب شرکت نه
-  const navFor = () => NAV.map(([g, l]) => [g, g === 'کارکنان' && S.me.role === 'manager' ? [['worklog', 'ثبت کارکرد من', '📝']].concat(l) : l]);
   const WORK_VIEWS = ['outputs', 'tasks', 'request', 'agents', 'reports', 'activity'];
 
   /* ===================== ابزارها ===================== */
@@ -275,7 +273,7 @@
     const buttons = '<button type="button" data-pw>تغییر رمز</button><button type="button" data-logout>خروج</button>';
     if (isMgmt()) {
       $('#app').innerHTML = '<div class="layout"><nav class="side" id="side"><div class="side-brand">طراح وب<small>سامانه‌ی یکپارچه</small></div>' +
-        navFor().map(([g, items]) => (g ? '<div class="side-g">' + g + '</div>' : '') + items.map(([k, t, ico]) => '<a href="#/' + k + '" data-tab="' + k + '"><span class="ico">' + ico + '</span><span>' + t + '</span></a>').join('')).join('') +
+        NAV.map(([g, items]) => (g ? '<div class="side-g">' + g + '</div>' : '') + items.map(([k, t, ico]) => '<a href="#/' + k + '" data-tab="' + k + '"><span class="ico">' + ico + '</span><span>' + t + '</span></a>').join('')).join('') +
         '<div class="side-foot"><b>' + esc(S.me.full_name) + '</b> (' + ROLE[S.me.role] + ')<div class="side-btns">' + buttons + '</div></div></nav>' +
         '<div class="shell"><header class="headbar"><button type="button" class="btn light sm menu-btn" data-menu aria-label="منو">☰</button><h1 id="page-title"></h1><span class="spacer"></span>' +
         '<span class="small muted" id="loaded-at"></span><button type="button" class="btn light sm" data-refresh>↻ به‌روزرسانی</button><a class="btn sm" href="#/new-project">+ پروژه</a></header>' +
@@ -310,10 +308,10 @@
     W.closeDrawer(true);
     let { tab, id, q } = parseHash();
     if (isMgmt()) {
-      if (tab === 'dashboard' || tab === 'item' || !(VIEWS[tab] || WORK_VIEWS.includes(tab)) || ['expense', 'income', 'records'].includes(tab) || (tab === 'worklog' && S.me.role !== 'manager')) { if (tab !== 'item') id = ''; tab = 'overview'; }
+      if (tab === 'dashboard' || tab === 'item' || !(VIEWS[tab] || WORK_VIEWS.includes(tab)) || ['worklog', 'expense', 'income', 'records'].includes(tab)) { if (tab !== 'item') id = ''; tab = 'overview'; }
       else if (tab === 'new' ) tab = 'new-project';
       $('.layout').classList.remove('open');
-      const it = navFor().reduce((a, g) => a.concat(g[1]), []).find((x) => x[0] === tab);
+      const it = NAV.reduce((a, g) => a.concat(g[1]), []).find((x) => x[0] === tab);
       if (it) setTitle(it[1]);
     } else {
       const tabs = TABS[S.me.role];
