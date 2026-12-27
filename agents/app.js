@@ -24,6 +24,7 @@
     rejected: ['بسته‌شده بدون تأیید', 'b-bad']
   };
   const NAV = [
+    ['overview', 'وضعیت شرکت', '🏢'],
     ['dashboard', 'داشبورد', '◧'],
     ['outputs', 'خروجی ایجنت‌ها', '▤'],
     ['tasks', 'کارها', '☑'],
@@ -503,10 +504,66 @@
     const V = $('#view');
     if (!V) return;
     closeDrawer(true);
-    const views = { dashboard: viewDashboard, outputs: viewOutputs, tasks: viewTasks, projects: viewProjects, project: viewProject, agents: viewAgents, reports: viewReports, clients: viewClients, new: viewNew, activity: viewActivity };
+    const views = { overview: viewOverview, dashboard: viewDashboard, outputs: viewOutputs, tasks: viewTasks, projects: viewProjects, project: viewProject, agents: viewAgents, reports: viewReports, clients: viewClients, new: viewNew, activity: viewActivity };
     if (view === 'item') { viewDashboard(V); openItem(+id); return; }
     (views[view] || viewDashboard)(V, q, id);
     if (q.open) openItem(+q.open);
+  }
+
+  /* ===================== وضعیت شرکت (کار + مالی یک‌جا) ===================== */
+  async function viewOverview(V) {
+    setTitle('وضعیت شرکت');
+    V.innerHTML = '<div class="card"><div class="empty">در حال آماده‌سازی وضعیت شرکت…</div></div>';
+    let money = null, moneyErr = '';
+    try { await hrEnsure(); money = await hr('GET', '/api/admin/budget'); }
+    catch (e) { moneyErr = (e && e.message) || 'اتصال به پنل مالی برقرار نشد.'; }
+    const bySlug = {};
+    (money || []).forEach((m) => { if (m.agents_slug) bySlug[m.agents_slug] = m; });
+    const projects = activeProjects();
+    const sm = (n) => { n = Math.round(Number(n) || 0); const neg = n < 0; const t = Math.abs(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '٬'); return (neg ? '−' : '') + faD(t); };
+    const moneyCell = (m) => {
+      if (!m) return '<span class="small muted">به پنل مالی وصل نشده</span>';
+      return '<span style="' + (m.remaining < 0 ? 'color:var(--bad)' : 'color:var(--ok)') + '">مانده‌بودجه: ' + sm(m.remaining) + ' ت</span>' +
+        ' · <span style="' + (m.profit < 0 ? 'color:var(--bad)' : '') + '">سود/زیان: ' + sm(m.profit) + ' ت</span>' +
+        (m.receivable > 0 ? ' · <span style="color:var(--warn,#b45309)">مانده‌دریافت: ' + sm(m.receivable) + ' ت</span>' : '');
+    };
+    let behind = 0, losing = 0, agentDone = 0, humanDone = 0;
+    const rows = projects.map((p) => {
+      const st = projectStats(p.slug), m = bySlug[p.slug] || null;
+      if (st.overdue) behind++;
+      if (m && m.remaining < 0) losing++;
+      agentDone += st.agentDone; humanDone += st.humanDone;
+      return { p, st, m };
+    });
+    const autoPct = (agentDone + humanDone) ? Math.round(agentDone / (agentDone + humanDone) * 100) : 0;
+    let h = '<div class="hello"><b>وضعیت شرکت — یک نگاه</b><span class="chips">' +
+      '<span class="chip">' + faD(projects.length) + ' پروژه فعال</span>' +
+      '<span class="chip' + (behind ? ' bad' : '') + '">' + faD(behind) + ' عقب از برنامه</span>' +
+      '<span class="chip' + (losing ? ' bad' : '') + '">' + faD(losing) + ' ضررده</span>' +
+      '<span class="chip">اتوماسیون کار ' + faD(autoPct) + '٪</span></span></div>';
+    if (moneyErr) h += '<div class="card"><div class="small" style="color:var(--bad)">بخش مالی: ' + esc(moneyErr) + ' — فعلاً فقط وضعیت کار نشان داده می‌شود.</div></div>';
+    h += '<div class="card"><h2>پروژه‌ها — کار و مالی کنار هم</h2>';
+    if (!rows.length) h += '<div class="empty">پروژه‌ی فعالی نیست.</div>';
+    rows.forEach(({ p, st, m }) => {
+      const sched = st.overdue ? badge('b-bad', 'عقب ' + faD(st.daysBehind) + ' روز') : badge('b-ok', 'سرِوقت');
+      h += '<div style="padding:.6rem 0;border-bottom:1px solid var(--line)">' +
+        '<div style="display:flex;gap:.5rem;align-items:center"><a href="#/project/' + encodeURIComponent(p.slug) + '" style="color:inherit;text-decoration:none;font-weight:700">' + esc(p.title) + '</a>' +
+        '<span style="flex:1"></span>' + sched + ' <span class="small num">' + faD(st.pct) + '٪</span></div>' +
+        '<div class="progress" style="margin:.35rem 0"><span style="width:' + st.pct + '%"></span></div>' +
+        '<div class="small muted">کار ' + faD(st.done) + '/' + faD(st.total) +
+        ' · 🤖 ایجنت ' + faD(st.agentDone) + '/' + faD(st.agentTotal) + ' · 👤 انسان ' + faD(st.humanDone) + '/' + faD(st.humanTotal) +
+        (st.awaiting ? ' · ' + badge('b-warn', faD(st.awaiting) + ' منتظر تأیید') : '') +
+        (st.blocked ? ' · ' + badge('b-bad', faD(st.blocked) + ' گیرکرده') : '') + '</div>' +
+        '<div class="small" style="margin-top:.3rem">' + moneyCell(m) + '</div></div>';
+    });
+    h += '</div>';
+    const extra = (money || []).filter((m) => !m.agents_slug);
+    if (extra.length) {
+      h += '<div class="card"><h2>پروژه‌های مالی بدون اتصال</h2><div class="small muted" style="margin-bottom:.4rem">این‌ها در پنل مالی ثبت‌اند ولی به پروژه‌ی پنل ایجنت‌ها وصل نشده‌اند (پنل مالی ← پروژه‌ها ← ویرایش ← «پروژه‌ی پنل ایجنت‌ها»).</div>';
+      extra.forEach((m) => { h += '<div style="padding:.4rem 0;border-bottom:1px solid var(--line)"><b>' + esc(m.title) + '</b> <span class="small">· ' + moneyCell(m) + '</span></div>'; });
+      h += '</div>';
+    }
+    V.innerHTML = h;
   }
 
   /* ===================== داشبورد ===================== */
@@ -554,12 +611,20 @@
   function projectStats(slug) {
     const tasks = D.issues.filter((i) => i.kind === 'task' && i.project === slug);
     const done = tasks.filter((i) => i.state === 'closed').length;
+    const today = new Date().toISOString().slice(0, 10);
+    const overdueTasks = tasks.filter((i) => i.state === 'open' && i.deadline && i.deadline < today);
+    let daysBehind = 0;
+    overdueTasks.forEach((i) => { const d = Math.floor((Date.parse(today) - Date.parse(i.deadline)) / 86400000); if (d > daysBehind) daysBehind = d; });
+    const agentTasks = tasks.filter((i) => i.agent);
+    const humanTasks = tasks.filter((i) => i.human);
     return {
       total: tasks.length, done, pct: tasks.length ? Math.round((done / tasks.length) * 100) : 0,
       awaiting: D.pulls.filter((p) => p.project === slug && p.status === 'awaiting').length,
       blocked: tasks.filter((i) => i.state === 'open' && i.blocked).length,
       human: tasks.filter((i) => i.state === 'open' && i.human).length,
-      overdue: tasks.filter((i) => i.state === 'open' && i.deadline && i.deadline < new Date().toISOString().slice(0, 10)).length
+      overdue: overdueTasks.length, daysBehind,
+      agentTotal: agentTasks.length, agentDone: agentTasks.filter((i) => i.state === 'closed').length,
+      humanTotal: humanTasks.length, humanDone: humanTasks.filter((i) => i.state === 'closed').length
     };
   }
   function projectRow(p) {
