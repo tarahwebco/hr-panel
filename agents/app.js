@@ -531,7 +531,7 @@
     const rows = projects.map((p) => {
       const st = projectStats(p.slug), m = bySlug[p.slug] || null;
       if (st.overdue) behind++;
-      if (m && m.remaining < 0) overBudget++;
+      if (m && m.budget > 0 && m.remaining < 0) overBudget++;
       if (m && m.profit < 0) losing++;
       agentDone += st.agentDone; humanDone += st.humanDone;
       return { p, st, m };
