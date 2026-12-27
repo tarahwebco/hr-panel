@@ -527,11 +527,12 @@
         ' · <span style="' + (m.profit < 0 ? 'color:var(--bad)' : '') + '">سود/زیان: ' + sm(m.profit) + ' ت</span>' +
         (m.receivable > 0 ? ' · <span style="color:var(--warn,#b45309)">مانده‌دریافت: ' + sm(m.receivable) + ' ت</span>' : '');
     };
-    let behind = 0, losing = 0, agentDone = 0, humanDone = 0;
+    let behind = 0, overBudget = 0, losing = 0, agentDone = 0, humanDone = 0;
     const rows = projects.map((p) => {
       const st = projectStats(p.slug), m = bySlug[p.slug] || null;
       if (st.overdue) behind++;
-      if (m && m.remaining < 0) losing++;
+      if (m && m.remaining < 0) overBudget++;
+      if (m && m.profit < 0) losing++;
       agentDone += st.agentDone; humanDone += st.humanDone;
       return { p, st, m };
     });
@@ -539,7 +540,8 @@
     let h = '<div class="hello"><b>وضعیت شرکت — یک نگاه</b><span class="chips">' +
       '<span class="chip">' + faD(projects.length) + ' پروژه فعال</span>' +
       '<span class="chip' + (behind ? ' bad' : '') + '">' + faD(behind) + ' عقب از برنامه</span>' +
-      '<span class="chip' + (losing ? ' bad' : '') + '">' + faD(losing) + ' ضررده</span>' +
+      (money ? '<span class="chip' + (overBudget ? ' bad' : '') + '">' + faD(overBudget) + ' بیشتر از بودجه</span>' +
+      '<span class="chip' + (losing ? ' bad' : '') + '">' + faD(losing) + ' تراز منفی</span>' : '') +
       '<span class="chip">اتوماسیون کار ' + faD(autoPct) + '٪</span></span></div>';
     if (moneyErr) h += '<div class="card"><div class="small" style="color:var(--bad)">بخش مالی: ' + esc(moneyErr) + ' — فعلاً فقط وضعیت کار نشان داده می‌شود.</div></div>';
     h += '<div class="card"><h2>پروژه‌ها — کار و مالی کنار هم</h2>';
