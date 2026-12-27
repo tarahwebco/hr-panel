@@ -2,9 +2,11 @@
 /* رابط کاربری سامانه (GitHub Pages) — جاوااسکریپت ساده، بدون کتابخانه. سرور: Google Apps Script */
 (function () {
   const J = window.Jalali;
-  const S = { me: null, today: null, cfg: null };
+  const W = window.Work;
+  const S = { me: null, today: null, cfg: null, v2: false, github: false, projects: null, work: null, workErr: '', conflicts: [] };
+  const isMgmt = () => S.me && (S.me.role === 'admin' || S.me.role === 'manager');
 
-  const ROLE = { admin: 'مدیر', accountant: 'حسابدار', employee: 'کارشناس', manager: 'مدیر پیگیری' };
+  const ROLE = { admin: 'صاحب شرکت', accountant: 'حسابدار', employee: 'کارشناس', manager: 'مدیر پیگیری' };
   const WORK_STATUS = { in_progress: 'در حال انجام', done: 'تکمیل شده' };
   const REC_STATUS = { pending: 'در انتظار تایید', approved: 'تایید شده', rejected: 'رد شده' };
   const PROJECT_STATUS = { active: 'فعال', done: 'پایان‌یافته', stopped: 'متوقف' };
@@ -14,11 +16,16 @@
   const TABS = {
     employee: [['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
     accountant: [['expense', 'ثبت هزینه'], ['income', 'ثبت درآمد'], ['records', 'ثبت‌های من'], ['worklog', 'ثبت کارکرد'], ['assignments', 'امور محوله']],
-    manager: [['mgr-info', 'راهنما']],
-    admin: [['dashboard', 'داشبورد'], ['approvals', 'تایید رکوردها'], ['worklogs', 'گزارش کارکرد'], ['salary', 'حقوق'],
-      ['finance', 'گزارش مالی'], ['budget', 'بودجه پروژه‌ها'], ['entry', 'ثبت هزینه/درآمد'], ['projects', 'پروژه‌ها'],
-      ['users', 'کاربران'], ['assignments', 'امور محوله'], ['clients', 'کارفرمایان'], ['settings', 'تنظیمات']]
   };
+  // منوی مدیریت (صاحب شرکت و مدیر پیگیری)
+  const NAV = [
+    ['', [['overview', 'وضعیت شرکت', '🏢'], ['projects', 'پروژه‌ها', '📁'], ['clients', 'کارفرمایان', '🤝']]],
+    ['ایجنت‌ها', [['outputs', 'خروجی‌ها', '▤'], ['tasks', 'کارها', '☑'], ['request', 'درخواست از مدیر', '＋'], ['agents', 'تیم ایجنت‌ها', '🤖'], ['reports', 'گزارش‌های مدیر', '✎'], ['activity', 'فعالیت لحظه‌ای', '⟳']]],
+    ['کارکنان', [['assignments', 'امور محوله', '👤'], ['worklogs', 'گزارش کارکرد', '⏱'], ['users', 'کاربران', '👥'], ['salary', 'حقوق', '💳']]],
+    ['مالی', [['approvals', 'تایید رکوردها', '✓'], ['entry', 'ثبت هزینه/درآمد', '±'], ['finance', 'گزارش مالی', '📊'], ['budget', 'بودجه پروژه‌ها', '🎯']]],
+    ['', [['settings', 'تنظیمات', '⚙']]]
+  ];
+  const WORK_VIEWS = ['outputs', 'tasks', 'request', 'agents', 'reports', 'activity'];
 
   /* ===================== ابزارها ===================== */
 
@@ -209,7 +216,7 @@
   function renderLogin() {
     S.me = null;
     $('#app').innerHTML = '<div class="login-wrap"><form class="card login form" autocomplete="on">' +
-      '<h1>سامانه کارکرد و امور مالی</h1><p class="muted small">برای ادامه وارد شوید</p>' +
+      '<h1>سامانه‌ی طراح وب</h1><p class="muted small">برای ادامه وارد شوید</p>' +
       '<label class="field"><span>نام کاربری</span><input name="username" class="ltr" autocomplete="username" required autofocus></label>' +
       '<label class="field"><span>رمز عبور</span><input name="password" type="password" class="ltr" autocomplete="current-password" required></label>' +
       '<button class="btn block" type="submit">ورود</button></form></div>';
@@ -254,7 +261,7 @@
     if (!getToken()) return renderLogin();
     try {
       const me = await api('GET', '/api/me');
-      S.me = me.user; S.today = me.today; S.cfg = me.config;
+      S.me = me.user; S.today = me.today; S.cfg = me.config; S.v2 = me.version >= 2; S.github = !!me.config.github;
     } catch (err) {
       if (getToken()) $('#app').innerHTML = '<div class="login-wrap"><div class="card login"><div class="status-line bad">' + esc(err.message) + '</div>' +
         '<button class="btn block" type="button" data-retry>تلاش دوباره</button></div></div>';
@@ -262,36 +269,169 @@
       return;
     }
     if (S.me.must_change_password) return renderForcedPassword();
-    const tabs = TABS[S.me.role];
-    $('#app').innerHTML = '<header class="topbar"><span class="brand">سامانه کارکرد و امور مالی</span><span class="spacer"></span>' +
-      '<span class="who"><b>' + esc(S.me.full_name) + '</b> <span class="role">(' + ROLE[S.me.role] + ')</span></span>' +
-      '<button type="button" data-pw>تغییر رمز</button><button type="button" data-logout>خروج</button></header>' +
-      (tabs.length > 1 ? '<nav class="tabs">' + tabs.map(([k, t]) => '<a href="#' + k + '" data-tab="' + k + '">' + t + '</a>').join('') + '</nav>' : '') +
-      '<main id="view"></main>';
+    S.projects = null; S.work = null; S.workErr = ''; S.conflicts = [];
+    const buttons = '<button type="button" data-pw>تغییر رمز</button><button type="button" data-logout>خروج</button>';
+    if (isMgmt()) {
+      $('#app').innerHTML = '<div class="layout"><nav class="side" id="side"><div class="side-brand">طراح وب<small>سامانه‌ی یکپارچه</small></div>' +
+        NAV.map(([g, items]) => (g ? '<div class="side-g">' + g + '</div>' : '') + items.map(([k, t, ico]) => '<a href="#/' + k + '" data-tab="' + k + '"><span class="ico">' + ico + '</span><span>' + t + '</span></a>').join('')).join('') +
+        '<div class="side-foot"><b>' + esc(S.me.full_name) + '</b> (' + ROLE[S.me.role] + ')<div class="side-btns">' + buttons + '</div></div></nav>' +
+        '<div class="shell"><header class="bar"><button type="button" class="btn light sm menu-btn" data-menu aria-label="منو">☰</button><h1 id="page-title"></h1><span class="spacer"></span>' +
+        '<span class="small muted" id="loaded-at"></span><button type="button" class="btn light sm" data-refresh>↻ به‌روزرسانی</button><a class="btn sm" href="#/new-project">+ پروژه</a></header>' +
+        (S.v2 ? '' : '<div class="status-line warn srv">سرور هنوز به‌روز نشده است. تا وقتی Code.gs جدید در Apps Script جایگزین نشود، بخش ایجنت‌ها و فرم یکپارچه کار نمی‌کند. <a href="agents/">پنل قبلی ایجنت‌ها</a></div>') +
+        '<main id="view"></main></div><div class="side-shade" data-menu></div></div>';
+      $$('[data-menu]').forEach((b) => b.onclick = () => $('.layout').classList.toggle('open'));
+      $('[data-refresh]').onclick = (e) => guard(e.currentTarget, async () => { S.projects = null; if (S.work) await ensureWork(true); route(); });
+    } else {
+      const tabs = TABS[S.me.role];
+      $('#app').innerHTML = '<header class="topbar"><span class="brand">سامانه‌ی طراح وب</span><span class="spacer"></span>' +
+        '<span class="who"><b>' + esc(S.me.full_name) + '</b> <span class="role">(' + ROLE[S.me.role] + ')</span></span>' + buttons + '</header>' +
+        '<nav class="tabs">' + tabs.map(([k, t]) => '<a href="#/' + k + '" data-tab="' + k + '">' + t + '</a>').join('') + '</nav><main id="view"></main>';
+    }
     $('[data-logout]').onclick = logout;
     $('[data-pw]').onclick = () => modal('تغییر رمز عبور', passwordForm(false), { onSubmit: submitPassword });
     window.onhashchange = route;
     route();
-    if (S.me.role === 'admin') refreshPendingBadge();
-    refreshAssignmentsBadge();
+    if (isMgmt()) refreshPendingBadge(); else refreshAssignmentsBadge();
   }
 
+  function parseHash() {
+    const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
+    const parts = path.split('/'), q = {};
+    new URLSearchParams(qs || '').forEach((v, k) => { q[k] = v; });
+    return { tab: parts[0], id: parts[1] ? decodeURIComponent(parts[1]) : '', q };
+  }
+  function setTitle(t) { const h = $('#page-title'); if (h) h.textContent = t; document.title = t + ' — طراح وب'; }
+
+  let routeNo = 0;
   function route() {
-    const tabs = TABS[S.me.role];
-    let tab = location.hash.slice(1);
-    if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
-    $$('.tabs a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
+    if (!S.me) return;
+    W.closeDrawer(true);
+    let { tab, id, q } = parseHash();
+    if (isMgmt()) {
+      if (tab === 'dashboard' || tab === 'item' || !(VIEWS[tab] || WORK_VIEWS.includes(tab)) || ['worklog', 'expense', 'income', 'records'].includes(tab)) { if (tab !== 'item') id = ''; tab = 'overview'; }
+      else if (tab === 'new' ) tab = 'new-project';
+      $('.layout').classList.remove('open');
+      const it = NAV.reduce((a, g) => a.concat(g[1]), []).find((x) => x[0] === tab);
+      if (it) setTitle(it[1]);
+    } else {
+      const tabs = TABS[S.me.role];
+      if (!tabs.some(([k]) => k === tab)) tab = tabs[0][0];
+    }
+    const on = tab === 'project' || tab === 'new-project' ? 'projects' : tab;
+    $$('[data-tab]').forEach((a) => a.classList.toggle('active', a.dataset.tab === on));
     // هر بار یک ظرف تازه، تا رویدادهای صفحه قبلی روی صفحه جدید اجرا نشوند
     const oldView = $('#view');
     const view = oldView.cloneNode(false);
+    view.className = '';
     oldView.replaceWith(view);
     view.innerHTML = '<div class="boot">در حال بارگذاری...</div>';
-    const fn = VIEWS[tab];
-    Promise.resolve(fn(view)).catch((err) => { view.innerHTML = '<div class="card"><div class="status-line bad">' + esc(err.message) + '</div></div>'; });
+    const no = ++routeNo;
+    const fail = (err) => { if (no === routeNo) view.innerHTML = '<div class="card"><div class="status-line bad">' + esc(err.message) + '</div></div>'; };
+    const open = tab === 'overview' && /^\d+$/.test(id) ? +id : +q.open || 0;
+    (async () => {
+      if (isMgmt() && WORK_VIEWS.includes(tab)) {
+        await ensureWork();
+        if (no !== routeNo) return;
+        view.className = 'wk';
+        await W.views[tab](view, q, id);
+      } else await VIEWS[tab](view, q, id);
+      if (open && isMgmt()) { await ensureWork(); if (no === routeNo) W.openItem(open); }
+    })().catch(fail);
+  }
+
+  /* ===================== داده‌ی مشترک: یک لیست پروژه برای همه‌ی بخش‌ها ===================== */
+
+  async function getProjects(force) {
+    if (!S.projects || force) {
+      S.projects = await api('GET', '/api/admin/budget');
+      if (!S.v2) { // سرور قدیمی شناسه را در این فهرست نمی‌فرستد
+        const old = await api('GET', '/api/admin/projects');
+        S.projects.forEach((p) => { const o = old.find((x) => x.code === p.code); if (o) p.id = o.id; });
+      }
+      S.projects.forEach((p) => { if (p.agents_slug) W.D.titles[p.agents_slug] = p.title; });
+    }
+    return S.projects;
+  }
+  let workBusy = null;
+  function ensureWork(force) {
+    if (!S.v2) return Promise.reject(new Error('برای این بخش باید سرور (Code.gs) به‌روز شود.'));
+    if (S.work && !force) return Promise.resolve();
+    if (!workBusy) {
+      workBusy = (async () => {
+        try {
+          await Promise.all([W.load(), getProjects()]);
+          if (W.D.needsSync) {
+            const x = await api('POST', '/api/work/sync');
+            S.conflicts = x.conflicts;
+            if (x.added.length || x.linked.length) { await getProjects(true); toast('به لیست پروژه‌ها اضافه یا وصل شد: ' + x.added.concat(x.linked).join('، '), 'ok'); }
+          } else S.conflicts = [];
+          S.work = true; S.workErr = '';
+          const n = W.count(), a = $('.side a[data-tab=outputs]'), la = $('#loaded-at');
+          if (a) { const o = $('.count', a); if (o) o.remove(); if (n) a.insertAdjacentHTML('beforeend', '<span class="count">' + fa(n) + '</span>'); }
+          if (la) la.textContent = 'به‌روز شده: ' + faDigits(J.formatDateTime(new Date()).slice(11));
+        } catch (e) { S.workErr = e.message; throw e; } finally { workBusy = null; }
+      })();
+    }
+    return workBusy;
+  }
+  const findProject = (id) => S.projects.find((p) => String(p.id) === String(id) || (p.agents_slug && p.agents_slug === id));
+  const connState = (p) => (p.agents_slug ? 'on' : p.agents_issue ? 'wait' : 'off');
+  const moneyLine = (p) => 'مانده بودجه: ' + (p.budget ? signed(p.remaining) : '<span class="muted">بودجه ثبت نشده</span>') + ' · سود/زیان: ' + signed(p.profit) + ' · مانده دریافت: <span class="num">' + money(p.receivable) + '</span>';
+  function projectCard(p) {
+    const c = connState(p), st = c === 'on' && S.work ? W.stats(p.agents_slug) : null;
+    const chips = [];
+    if (p.status !== 'active') chips.push(badge(p.status, PROJECT_STATUS[p.status]));
+    if (st) {
+      chips.push(st.overdue ? badge('rejected', 'عقب‌ترین کار: ' + faDigits(st.daysBehind) + ' روز') : badge('approved', 'سر وقت'));
+      if (st.awaiting) chips.push(badge('pending', fa(st.awaiting) + ' منتظر تأیید'));
+      if (st.blocked) chips.push(badge('rejected', fa(st.blocked) + ' منتظر جواب'));
+    } else if (c === 'wait') chips.push(badge('pending', 'ایجنت مدیر در حال بررسی'));
+    else if (c === 'off') chips.push(badge('neutral', 'فقط انسانی'));
+    return '<a class="p-row" href="#/project/' + p.id + '"><span class="p-head"><b>' + esc(p.title) + '</b>' + (p.client ? '<span class="small muted">' + esc(p.client) + '</span>' : '') + '<span class="spacer"></span>' + chips.join(' ') + '</span>' +
+      (st ? '<span class="p-bar"><span style="width:' + st.pct + '%"></span></span><span class="small muted">' + faDigits(st.pct) + '٪ · ' + fa(st.done) + ' از ' + fa(st.total) + ' کار · 🤖 ' + fa(st.agentDone) + ' از ' + fa(st.agentTotal) + ' · 👤 ' + fa(st.humanDone) + ' از ' + fa(st.humanTotal) + '</span>' : '') +
+      '<span class="small">' + moneyLine(p) + '</span></a>';
+  }
+  function conflictsHtml() {
+    return S.conflicts.map((x, i) => '<div class="status-line warn"><b>«' + esc(x.title) + '»</b> در بخش ایجنت‌ها هست. همان پروژه‌ی ' + x.options.map((o) => '«' + esc(o.title) + '»').join(' یا ') + ' است؟<div class="actions mt1">' +
+      x.options.map((o) => '<button class="btn sm" data-link="' + i + '" data-pid="' + o.id + '">بله، همان «' + esc(o.title) + '» است</button>').join('') + '<button class="btn light sm" data-link="' + i + '" data-pid="">نه، پروژه‌ی جداست</button></div></div>').join('');
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-link]');
+    if (b) guard(b, async () => {
+      await api('POST', '/api/work/link', { slug: S.conflicts[+b.dataset.link].slug, project_id: b.dataset.pid || null });
+      toast('ثبت شد.', 'ok'); S.projects = null; await ensureWork(true); route();
+    });
+  });
+  const workNote = () => !S.v2 ? '' : '<div class="status-line warn">بخش ایجنت‌ها خوانده نشد: ' + esc(S.workErr) + (/توکن/.test(S.workErr) ? (S.me.role === 'admin' ? ' <a href="#/settings">ثبت توکن در تنظیمات</a>' : ' به صاحب شرکت خبر دهید.') : '') + '</div>';
+
+  /* ===================== وضعیت شرکت ===================== */
+
+  async function viewOverview(view) {
+    const [sum] = await Promise.all([api('GET', '/api/admin/summary'), getProjects()]);
+    const draw = () => {
+      const act = S.projects.filter((p) => p.status === 'active');
+      const stats = S.work ? act.filter((p) => p.agents_slug).map((p) => W.stats(p.agents_slug)) : [];
+      const n = (k) => stats.reduce((a, x) => a + x[k], 0), done = n('agentDone') + n('humanDone');
+      const chip = (v, t, bad) => '<span class="o-chip' + (bad && v ? ' bad' : '') + '"><b>' + fa(v) + '</b> ' + t + '</span>';
+      const todo = S.work ? W.todoItems() : [];
+      if (sum.pending) todo.unshift('<div class="todo"><div class="todo-main"><div class="todo-t"><b>' + fa(sum.pending) + ' هزینه یا درآمد منتظر تأیید</b></div></div><div class="todo-a"><a class="btn sm" href="#/approvals">بررسی</a></div></div>');
+      view.innerHTML = '<div class="o-chips">' + chip(act.length, 'پروژه‌ی فعال') + (S.work ? chip(stats.filter((x) => x.overdue).length, 'عقب از برنامه', true) : '') +
+        chip(act.filter((p) => p.budget > 0 && p.remaining < 0).length, 'بیشتر از بودجه', true) + chip(act.filter((p) => p.profit < 0).length, 'تراز منفی', true) +
+        (done ? '<span class="o-chip"><b>' + faDigits(Math.round(n('agentDone') / done * 100)) + '٪</b> کارهای تمام‌شده با ایجنت</span>' : '') + '</div>' +
+        (S.workErr && !S.work ? workNote() : '') + conflictsHtml() +
+        '<div class="card wk"><h2>کارهای امروز شما</h2>' + (!S.work && !S.workErr && S.v2 ? '<div class="empty">در حال خواندن کار ایجنت‌ها...</div>' : todo.length ? todo.slice(0, 6).join('') +
+          (todo.length > 6 ? '<details class="more"><summary>' + fa(todo.length - 6) + ' مورد دیگر</summary>' + todo.slice(6).join('') + '</details>' : '') : '<div class="empty">' + (S.work ? 'امروز کاری از شما لازم نیست ✓' : 'کار ایجنت‌ها هنوز خوانده نشده است.') + '</div>') + '</div>' +
+        '<div class="card"><div class="card-head"><h2>پروژه‌ها</h2><span class="spacer"></span><a class="small" href="#/projects">همه</a></div>' + (act.length ? act.map(projectCard).join('') : '<p class="muted">پروژه‌ی فعالی نیست.</p>') + '</div>' +
+        '<div class="grid two">' + (S.work ? '<div class="card wk"><h2>خلاصه‌ی ایجنت مدیر</h2>' + W.reportCard() + '</div>' : '') +
+        '<div class="card"><h2>این ماه</h2><div class="kv"><span>درآمد</span><b class="num">' + money(sum.month.income) + '</b><span>هزینه</span><b class="num">' + money(sum.month.expense) + '</b><span>سود/زیان</span><b>' + signed(sum.month.profit) + '</b><span>ساعت کارکرد کارکنان</span><b class="num">' + faHours(sum.monthHours) + '</b></div>' +
+        (sum.notLoggedToday.length ? '<p class="small muted">امروز کارکرد ثبت نکرده‌اند: ' + sum.notLoggedToday.map(esc).join('، ') + '</p>' : '') + '</div></div>';
+    };
+    draw();
+    if (S.v2 && !S.work) { try { await ensureWork(); } catch (_) { /* پیام در صفحه نشان داده می‌شود */ } draw(); }
   }
 
   async function refreshAssignmentsBadge() {
-    if (S.me.role === 'admin') return; // مدیر خودش محول می‌کند؛ نشان لازم ندارد
+    if (isMgmt()) return; // مدیر خودش محول می‌کند؛ نشان لازم ندارد
     try {
       const c = await api('GET', '/api/assignments/count');
       const a = $('.tabs a[data-tab=assignments]');
@@ -304,11 +444,11 @@
   async function refreshPendingBadge() {
     try {
       const s = await api('GET', '/api/admin/summary');
-      const a = $('.tabs a[data-tab=approvals]');
+      const a = $('.side a[data-tab=approvals]');
       if (!a) return;
-      const old = $('.badge', a);
+      const old = $('.count', a);
       if (old) old.remove();
-      if (s.pending) a.insertAdjacentHTML('beforeend', ' <span class="badge count">' + fa(s.pending) + '</span>');
+      if (s.pending) a.insertAdjacentHTML('beforeend', '<span class="count">' + fa(s.pending) + '</span>');
     } catch (_) { /* ignore */ }
   }
 
@@ -464,7 +604,7 @@
       moneyField('amount', 'مبلغ (تومان)') +
       '<label class="field"><span>توضیح</span><textarea name="note" maxlength="500" placeholder="مثلاً شماره فاکتور یا شرح خرید"></textarea></label>' +
       '<button class="btn" type="submit">ثبت هزینه</button>' +
-      (S.me.role === 'admin' ? '<p class="hint">هزینه‌ای که مدیر ثبت می‌کند، خودکار تایید می‌شود.</p>' : '<p class="hint">پس از ثبت، هزینه در انتظار تایید مدیر قرار می‌گیرد.</p>') + '</form>';
+      (isMgmt() ? '<p class="hint">هزینه‌ای که مدیر ثبت می‌کند، خودکار تایید می‌شود.</p>' : '<p class="hint">پس از ثبت، هزینه در انتظار تایید مدیر قرار می‌گیرد.</p>') + '</form>';
     const form = $('form', container);
     bindDateInput(form, 'd');
     bindMoneyInputs(form);
@@ -497,7 +637,7 @@
       moneyField('amount', 'مبلغ (تومان)') +
       '<label class="field"><span>توضیح</span><textarea name="note" maxlength="500" placeholder="مثلاً قسط دوم قرارداد"></textarea></label>' +
       '<button class="btn" type="submit">ثبت درآمد</button>' +
-      (S.me.role === 'admin' ? '<p class="hint">درآمدی که مدیر ثبت می‌کند، خودکار تایید می‌شود.</p>' : '<p class="hint">پس از ثبت، درآمد در انتظار تایید مدیر قرار می‌گیرد.</p>') + '</form>';
+      (isMgmt() ? '<p class="hint">درآمدی که مدیر ثبت می‌کند، خودکار تایید می‌شود.</p>' : '<p class="hint">پس از ثبت، درآمد در انتظار تایید مدیر قرار می‌گیرد.</p>') + '</form>';
     const form = $('form', container);
     bindDateInput(form, 'd');
     bindMoneyInputs(form);
@@ -530,26 +670,6 @@
     };
   }
 
-  /* ===================== مدیر: داشبورد ===================== */
-
-  async function viewDashboard(view) {
-    const s = await api('GET', '/api/admin/summary');
-    const monthName = J.MONTHS[s.today.jm - 1] + ' ' + faDigits(s.today.jy);
-    view.innerHTML = '<h2>داشبورد — ' + esc(monthName) + '</h2><div class="stats">' +
-      stat('ساعت کارکرد این ماه', faHours(s.monthHours)) +
-      stat('درآمد تاییدشده ماه', money(s.month.income)) +
-      stat('هزینه تاییدشده ماه', money(s.month.expense)) +
-      stat('سود / زیان ماه', signed(s.month.profit)) +
-      stat('در انتظار تایید', fa(s.pending), 'approvals') +
-      stat('پروژه‌های فعال / کارشناسان فعال', fa(s.activeProjects) + ' / ' + fa(s.activeEmployees)) + '</div>' +
-      '<div class="grid two"><div class="card"><h3>ساعت کارکرد این ماه به تفکیک پروژه</h3>' +
-      bars(s.topProjects.map((p) => ({ name: p.name, value: p.hours })), (v) => faHours(v) + ' ساعت') + '</div>' +
-      '<div class="card"><h3>کارشناسانی که امروز (' + faDigits(J.key(s.today.jy, s.today.jm, s.today.jd)) + ') ثبت نکرده‌اند</h3>' +
-      (s.notLoggedToday.length ? '<div class="actions">' + s.notLoggedToday.map((n) => badge('pending', n)).join('') + '</div>'
-        : '<p class="muted">همه کارشناسان امروز گزارش ثبت کرده‌اند ✓</p>') + '</div></div>';
-    paint(view);
-    view.onclick = (e) => { const c = e.target.closest('[data-go]'); if (c) location.hash = c.dataset.go; };
-  }
   function stat(label, value, go) {
     return '<div class="stat' + (go ? ' link" data-go="' + go : '') + '"><div class="label">' + esc(label) + '</div><div class="value">' + value + '</div></div>';
   }
@@ -685,7 +805,7 @@
     const rows = await api('GET', '/api/admin/budget');
     const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
     view.innerHTML = '<div class="card"><div class="card-head"><h2>بودجه و وضعیت مالی پروژه‌ها</h2></div>' +
-      '<p class="hint">مبلغ قرارداد و بودجه اختصاصی را در بخش «پروژه‌ها» وارد کنید. «مانده بودجه» = بودجه اختصاصی − (هزینه اختصاصی + سهم حقوق). «مانده دریافت» = مبلغ قرارداد − درآمد دریافتی.</p>' +
+      '<p class="hint">مبلغ قرارداد و بودجه اختصاصی را در صفحه‌ی هر پروژه («ویرایش») وارد کنید. «مانده بودجه» = بودجه اختصاصی − (هزینه اختصاصی + سهم حقوق). «مانده دریافت» = مبلغ قرارداد − درآمد دریافتی.</p>' +
       table(['پروژه', 'وضعیت', 'ساعت', 'مبلغ قرارداد', 'درآمد دریافتی', 'مانده دریافت', 'بودجه اختصاصی', 'هزینه اختصاصی', 'سهم حقوق', 'مانده بودجه', 'سود/زیان'],
         rows.map((r) => [esc(r.title), badge(r.status, PROJECT_STATUS[r.status]), faHours(r.hours), money(r.contract), money(r.income), signed(r.receivable),
           money(r.budget), money(r.projectExp), money(r.salaryExp), signed(r.remaining), signed(r.profit)]),
@@ -697,47 +817,164 @@
     await Promise.all([expenseForm($('[data-exp]', view)), incomeForm($('[data-inc]', view))]);
   }
 
-  /* ===================== مدیر: پروژه‌ها ===================== */
+  /* ===================== پروژه‌ها ===================== */
 
-  async function viewProjects(view) {
-    const rows = await api('GET', '/api/admin/projects');
-    const agentSlugs = await api('GET', '/api/admin/agents-projects').catch(() => []);
-    const todayKey = J.key(S.today.jy, S.today.jm, S.today.jd);
-    const sum = (k) => rows.reduce((s, p) => s + (p[k] || 0), 0);
-    view.innerHTML = '<div class="card"><div class="card-head"><h2>پروژه‌ها و قراردادها</h2><span class="spacer"></span><button class="btn" data-add>+ پروژه جدید</button></div>' +
-      table(['کد', 'عنوان', 'وضعیت', 'پروژه‌ی ایجنت', 'تاریخ قرارداد', 'پایان', 'مبلغ قرارداد', 'اقساط', 'شرایط پرداخت', 'بودجه اختصاصی', 'کل ساعت', ''],
-        rows.map((p) => ['<span class="num">' + esc(p.code) + '</span>', esc(p.title), badge(p.status, PROJECT_STATUS[p.status]), (p.agents_slug ? '<span class="small ltr">' + esc(p.agents_slug) + '</span>' : '<span class="small muted">—</span>'), dateFa(p.start_date || '—'), dateFa(p.end_date || '—'),
-          money(p.contract_amount), p.installments ? fa(p.installments) : '—', '<span class="small muted terms">' + esc(p.payment_terms || '—') + '</span>',
-          money(p.budget_amount), faHours(p.total_hours), '<button class="btn light sm" data-edit="' + p.id + '">ویرایش</button>']),
-        { foot: ['جمع', '', '', '', '', '', money(sum('contract_amount')), '', '', money(sum('budget_amount')), faHours(sum('total_hours')), ''],
-          empty: 'هنوز پروژه‌ای ثبت نشده است. با دکمه «پروژه جدید» شروع کنید.' }) +
-      '<p class="hint">پروژه‌ها حذف نمی‌شوند تا سوابقشان حفظ شود. پروژه تمام‌شده را «پایان‌یافته» کنید تا از فرم کارشناسان و حسابدار حذف شود. «مانده دریافت» هر قرارداد در تب «بودجه پروژه‌ها» است.</p></div>';
-    const dateField = (name, label, value, required) => '<label class="field"><span>' + esc(label) + '</span><input name="' + name + '" class="ltr" inputmode="numeric" placeholder="1405/06/20"' +
-      (required ? ' required' : '') + ' value="' + esc(value || '') + '"></label>';
-    const fields = (p) => '<label class="field"><span>عنوان پروژه</span><input name="title" required maxlength="150" value="' + esc(p ? p.title : '') + '"></label>' +
-      (p ? '<label class="field"><span>وضعیت</span><select name="status">' + options(Object.entries(PROJECT_STATUS), p.status) + '</select></label>' : '') +
-      '<div class="row">' + dateField('start_date', 'تاریخ قرارداد', p ? p.start_date : todayKey, true) + dateField('end_date', 'تاریخ پایان قرارداد (اختیاری)', p ? p.end_date : '', false) + '</div>' +
-      moneyField('contract_amount', 'مبلغ قرارداد (تومان)', p && p.contract_amount) +
-      '<label class="field"><span>تعداد اقساط</span><input name="installments" class="ltr" inputmode="numeric" maxlength="3" value="' + esc(p && p.installments ? p.installments : '') + '" placeholder="1"></label>' +
-      '<label class="field"><span>شرایط پرداخت</span><textarea name="payment_terms" maxlength="500" placeholder="مثلاً: سه قسط ماهانه، واریز روز ۵ هر ماه">' + esc(p ? p.payment_terms : '') + '</textarea></label>' +
-      moneyField('budget_amount', 'بودجه اختصاصی پروژه (تومان)', p && p.budget_amount) +
-      '<label class="field"><span>پروژه‌ی پنل ایجنت‌ها (برای اتصال کار و مالی)</span><select name="agents_slug">' + options(agentSlugs.map((x) => [x, x]), p ? p.agents_slug : '', { blank: '— بدون اتصال —' }) + '</select></label>';
-    const payload = (form) => ({ title: form.title.value, status: form.status ? form.status.value : undefined,
-      start_date: toEn(form.start_date.value), end_date: toEn(form.end_date.value),
-      contract_amount: parseMoney(form.contract_amount.value) || 0, budget_amount: parseMoney(form.budget_amount.value) || 0,
-      installments: parseMoney(form.installments.value) || 0, payment_terms: form.payment_terms.value,
-      agents_slug: form.agents_slug ? form.agents_slug.value : '' });
-    $('[data-add]', view).onclick = () => modal('پروژه جدید', fields(null), {
-      onSubmit: async (form) => { const r = await api('POST', '/api/admin/projects', payload(form)); toast('پروژه با کد ' + r.code + ' ساخته شد.', 'ok'); await viewProjects(view); }
-    });
-    view.onclick = (e) => {
-      const b = e.target.closest('[data-edit]');
-      if (!b) return;
-      const p = rows.find((x) => String(x.id) === b.dataset.edit);
-      modal('ویرایش پروژه ' + p.code, fields(p), {
-        onSubmit: async (form) => { await api('PUT', '/api/admin/projects/' + p.id, payload(form)); toast('ذخیره شد.', 'ok'); await viewProjects(view); }
+  async function viewProjects(view, q) {
+    await getProjects(true);
+    const f = q.s || 'active';
+    const draw = () => {
+      const list = S.projects.filter((p) => f === 'all' || (f === 'active' ? p.status === 'active' : p.status !== 'active'));
+      view.innerHTML = conflictsHtml() + '<div class="card"><div class="card-head"><div class="seg2">' + [['active', 'فعال'], ['closed', 'تمام‌شده و متوقف'], ['all', 'همه']].map(([k, t]) => '<a href="#/projects?s=' + k + '" class="' + (f === k ? 'on' : '') + '">' + t + '</a>').join('') +
+        '</div><span class="spacer"></span><a class="btn" href="#/new-project">+ پروژه جدید</a></div>' + (S.workErr && !S.work ? workNote() : '') +
+        (list.length ? list.map(projectCard).join('') : '<p class="muted">پروژه‌ای در این بخش نیست.</p>') + '</div>';
+    };
+    draw();
+    if (S.v2 && !S.work) { try { await ensureWork(); } catch (_) { /* در صفحه نشان داده می‌شود */ } draw(); }
+  }
+
+  const dateField = (name, label, value, required) => '<label class="field"><span>' + esc(label) + '</span><input name="' + name + '" class="ltr" inputmode="numeric" placeholder="1405/06/20"' + (required ? ' required' : '') + ' value="' + esc(value || '') + '"></label>';
+  const textField = (name, label, value, ph) => '<label class="field"><span>' + esc(label) + '</span><input name="' + name + '" value="' + esc(value || '') + '" placeholder="' + esc(ph || '') + '"></label>';
+  const areaField = (name, label, ph, rows) => '<label class="field"><span>' + esc(label) + '</span><textarea name="' + name + '" rows="' + (rows || 3) + '" placeholder="' + esc(ph || '') + '"></textarea></label>';
+  const moneyFields = (p) => '<div class="row">' + dateField('start_date', 'تاریخ شروع', p ? p.start_date : J.key(S.today.jy, S.today.jm, S.today.jd), true) + dateField('end_date', 'تاریخ پایان', p ? p.end_date : '') + '</div>' +
+    '<div class="row">' + moneyField('contract_amount', 'مبلغ کل قرارداد (تومان)', p && p.contract) + moneyField('budget_amount', 'بودجه‌ی اجرایی کل (تومان)', p && p.budget) + '</div>' +
+    '<div class="row"><label class="field"><span>تعداد اقساط</span><input name="installments" class="ltr" inputmode="numeric" maxlength="3" value="' + esc(p && p.installments ? p.installments : '') + '"></label>' +
+    '<label class="field"><span>شرایط پرداخت</span><input name="payment_terms" maxlength="500" placeholder="مثلاً: سه قسط، پنجم هر ماه" value="' + esc(p ? p.payment_terms : '') + '"></label></div>';
+  const readMoney = (form) => ({ start_date: toEn(form.start_date.value), end_date: toEn(form.end_date.value), contract_amount: parseMoney(form.contract_amount.value) || 0,
+    budget_amount: parseMoney(form.budget_amount.value) || 0, installments: parseMoney(form.installments.value) || 0, payment_terms: form.payment_terms.value });
+
+  const SERVICES = [
+    ['سایت', ['طراحی سایت (UI/UX و موبایل)', 'فروشگاه اینترنتی', 'بهینه‌سازی سرعت سایت', 'پشتیبانی و نگهداری سایت']],
+    ['سئو', ['سئوی داخلی و فنی', 'سئوی خارجی (لینک‌سازی)']],
+    ['محتوا و شبکه‌های اجتماعی', ['محتوای سایت (صفحات و مقاله)', 'محتوای اینستاگرام (تقویم، کپشن، ریلز)', 'ایده و سناریوی تبلیغاتی', 'مدیریت پیج', 'عکاسی', 'فیلمبرداری و تدوین']],
+    ['برند', ['هویت بصری و لوگو']],
+    ['تبلیغات و فروش', ['تبلیغات اینستاگرام', 'تبلیغات گوگل', 'ایده و اجرای کمپین', 'استراتژی مارکتینگ و KPI', 'دیوار / مارکت‌پلیس / نقشه‌ها', 'CRM و گزارش فروش']],
+    ['بسته', ['فول مارکتینگ (بسته‌ی یکپارچه)']]
+  ];
+  const RATES = [['seo', 'سئو'], ['wordpress', 'وردپرس'], ['content', 'محتوا'], ['strategy', 'استراتژی'], ['planner', 'طرح و برنامه'], ['human', 'کار انسانی']];
+  const briefFields = () => '<h3>برای ایجنت مدیر</h3><p class="hint">هرچه دقیق‌تر بنویسید، مدیر کمتر سؤال می‌پرسد. رمز و اطلاعات ورود ننویسید.</p>' +
+    '<div class="field"><span class="flabel">خدمات این پروژه *</span><div class="svc">' + SERVICES.map(([g, l]) => '<div><b class="small">' + g + '</b>' + l.map((x) => '<label class="check"><input type="checkbox" name="svc" value="' + esc(x) + '"> ' + esc(x) + '</label>').join('') + '</div>').join('') + '</div></div>' +
+    areaField('outputs', 'خروجی‌های مورد انتظار، با تعداد *', 'سایت ۸ صفحه‌ای\n۴ مقاله در ماه\n۱۲ پست و ۸ ریلز در ماه', 4) + areaField('goals', 'اهداف (قابل اندازه‌گیری) *', '۳۰ سرنخ فروش در ماه تا ۳ ماه دیگر') +
+    '<div class="row"><label class="field"><span>نوع قرارداد</span><select name="ctype"><option value="">یک‌باره</option><option value="m">ماهانه</option></select></label><label class="field hidden" data-months><span>چند ماه</span><input name="months" class="ltr" inputmode="numeric" value="3"></label>' +
+    '<label class="field"><span>اولویت</span><select name="priority"><option>عادی</option><option>فوری</option><option>کم</option></select></label></div>' +
+    '<div class="row">' + textField('field', 'حوزه‌ی کسب‌وکار و شهر') + textField('audience', 'مخاطب هدف') + '</div><div class="row">' + textField('site', 'آدرس سایت') + textField('instagram', 'اینستاگرام') + '</div>' +
+    '<details class="box"><summary>نرخ نفرساعت هر نقش (برای محاسبه‌ی هزینه)</summary><p class="hint">آخرین نرخ‌هایی که ثبت کرده‌اید خودکار پر می‌شود. اگر خالی بماند، ایجنت برنامه‌ریزی آن را از شما می‌پرسد.</p><div class="row">' + RATES.map(([k, t]) => moneyField('rate_' + k, t, (S.cfg.rates || {})[k])).join('') + '</div></details>' +
+    '<details class="box"><summary>توضیحات بیشتر (اختیاری)</summary><div class="form">' + textField('rivals', 'رقبا') + areaField('current', 'وضعیت فعلی (اگر پروژه در جریان است)') + areaField('notes', 'توضیحات دیگر') + '</div></details>';
+  function readBrief(form) {
+    const services = $$('[name=svc]:checked', form).map((x) => x.value);
+    if (!services.length) throw new Error('حداقل یک خدمت را انتخاب کنید.');
+    if (!form.outputs.value.trim()) throw new Error('خروجی‌های مورد انتظار را بنویسید.');
+    if (!form.goals.value.trim()) throw new Error('اهداف پروژه را بنویسید.');
+    const rates = {}; RATES.forEach(([k]) => { rates[k] = parseMoney(form['rate_' + k].value) || 0; });
+    const o = { services, rates, monthly: form.ctype.value === 'm', months: parseMoney(form.months.value) || 1, priority: form.priority.value };
+    ['outputs', 'goals', 'field', 'audience', 'site', 'instagram', 'rivals', 'current', 'notes'].forEach((k) => { o[k] = form[k].value; });
+    return o;
+  }
+
+  // یک فرم برای تعریف پروژه؛ با ?connect=ID همان پروژه‌ی موجود به ایجنت‌ها وصل می‌شود
+  async function viewNewProject(view, q) {
+    const [clients] = await Promise.all([api('GET', '/api/admin/clients'), getProjects()]);
+    const ex = q.connect ? findProject(q.connect) : null;
+    setTitle(ex ? 'وصل کردن «' + ex.title + '» به ایجنت‌ها' : 'تعریف پروژه');
+    const can = S.v2 && S.github;
+    view.innerHTML = '<form class="card form narrow" autocomplete="off">' + (ex ? (ex.end_date ? '' : '<div class="row">' + dateField('end_date', 'تاریخ پایان پروژه *', '', true) + '</div>') + '<div class="form" data-brief>' + briefFields() + '</div>' :
+      '<label class="field"><span>نام پروژه *</span><input name="title" required maxlength="150" placeholder="مثلاً: کلینیک نوین"></label>' +
+      '<div class="row"><label class="field"><span>کارفرما</span><select name="client_id">' + options(clients.map((c) => [c.id, c.name]), '', { blank: '+ کارفرمای جدید' }) + '</select></label>' +
+      '<label class="field" data-newc><span>نام کارفرما</span><input name="client_name" maxlength="120"></label><label class="field" data-newc><span>شماره تماس</span><input name="client_phone" class="ltr" maxlength="40"></label></div>' + moneyFields(null) +
+      '<label class="switch"><input type="checkbox" name="connect"' + (can ? '' : ' disabled') + '><span><b>این پروژه را به ایجنت‌ها وصل کن</b><small>' +
+      (can ? 'مشخصات خودکار برای ایجنت مدیر می‌رود و برنامه‌ریزی شروع می‌شود. بعداً هم می‌توانید وصل کنید.' : S.v2 ? 'اول توکن گیت‌هاب باید در «تنظیمات» ثبت شود.' : 'بعد از به‌روز شدن سرور فعال می‌شود.') + '</small></span></label><div class="form hidden" data-brief></div>') +
+      '<div class="actions"><button class="btn" type="submit">' + (ex ? 'وصل کن و بفرست' : 'ثبت پروژه') + '</button><a class="btn light" href="' + (ex ? '#/project/' + ex.id : '#/projects') + '">انصراف</a></div></form>';
+    const form = $('form', view), box = $('[data-brief]', form);
+    const bind = () => { bindMoneyInputs(form); if (form.ctype) form.ctype.onchange = () => $('[data-months]', form).classList.toggle('hidden', form.ctype.value !== 'm'); };
+    bind();
+    if (!ex) {
+      form.client_id.onchange = () => $$('[data-newc]', form).forEach((x) => x.classList.toggle('hidden', !!form.client_id.value));
+      form.connect.onchange = () => {
+        if (form.connect.checked && !box.innerHTML) { box.innerHTML = briefFields(); if (form.ctype) form.ctype.onchange = () => $('[data-months]', form).classList.toggle('hidden', form.ctype.value !== 'm'); bindMoneyInputs(box); }
+        box.classList.toggle('hidden', !form.connect.checked);
+        $('button[type=submit]', form).textContent = form.connect.checked ? 'ثبت پروژه و ارسال به ایجنت مدیر' : 'ثبت پروژه';
+      };
+    }
+    form.onsubmit = (e) => {
+      e.preventDefault();
+      guard($('button[type=submit]', form), async () => {
+        let id, warning = '';
+        if (ex) {
+          const brief = readBrief(form);
+          if (form.end_date) await api('PUT', '/api/admin/projects/' + ex.id, { end_date: toEn(form.end_date.value) });
+          await api('POST', '/api/admin/projects/' + ex.id + '/connect', { brief });
+          id = ex.id;
+        } else {
+          const on = form.connect.checked;
+          if (on && !form.end_date.value.trim()) throw new Error('برای وصل کردن به ایجنت‌ها، تاریخ پایان لازم است.');
+          const r = await api('POST', '/api/admin/projects', Object.assign(readMoney(form), { title: form.title.value, client_id: form.client_id.value || null, client_name: form.client_id.value ? '' : form.client_name.value,
+            client_phone: form.client_phone.value, connect_agents: on, brief: on ? readBrief(form) : undefined }));
+          id = r.id; warning = r.warning || '';
+        }
+        toast(warning || (ex || (form.connect && form.connect.checked) ? 'ثبت شد و برای ایجنت مدیر رفت ✓' : 'پروژه ثبت شد ✓'), warning ? 'bad' : 'ok');
+        S.projects = null; S.work = null;
+        location.hash = '#/project/' + id;
       });
     };
+  }
+
+  async function editProject(p) {
+    const clients = await api('GET', '/api/admin/clients');
+    const form = modal('ویرایش «' + p.title + '»', '<label class="field"><span>نام پروژه</span><input name="title" required maxlength="150" value="' + esc(p.title) + '"></label>' +
+      '<div class="row"><label class="field"><span>وضعیت</span><select name="status">' + options(Object.entries(PROJECT_STATUS), p.status) + '</select></label><label class="field"><span>کارفرما</span><select name="client_id">' + options(clients.map((c) => [c.id, c.name]), p.client_id, { blank: '— بدون کارفرما —' }) + '</select></label></div>' + moneyFields(p) +
+      (p.agents_issue ? '<label class="check"><input type="checkbox" name="notify" checked> تغییرات را به ایجنت مدیر هم خبر بده تا برنامه هماهنگ بماند</label>' : ''), {
+      wide: true, onSubmit: async (f) => {
+        const r = await api('PUT', '/api/admin/projects/' + p.id, Object.assign(readMoney(f), { title: f.title.value, status: f.status.value, client_id: f.client_id.value || null, notify_agents: !!(f.notify && f.notify.checked) }));
+        toast(r.warning || 'ذخیره شد.', r.warning ? 'bad' : 'ok'); S.projects = null; route();
+      }
+    });
+    return form;
+  }
+
+  /* ===================== صفحه‌ی یک پروژه ===================== */
+
+  async function viewProject(view, q, id) {
+    await getProjects();
+    let p = findProject(id);
+    if (!p) { await getProjects(true); p = findProject(id); }
+    if (!p && S.v2) { await ensureWork(); p = findProject(id); }
+    if (!p) throw new Error('پروژه پیدا نشد.');
+    setTitle(p.title);
+    const c = connState(p);
+    if (c !== 'off' && S.v2 && !S.work) { try { await ensureWork(); p = findProject(p.id) || p; } catch (_) { /* در صفحه نشان داده می‌شود */ } }
+    const work = c !== 'off' && S.work, st = work && p.agents_slug ? W.stats(p.agents_slug) : null;
+    const tabs = (work ? [['status', 'وضعیت'], ['outputs', 'خروجی‌ها'], ['tasks', 'کارها'], ['plan', 'برنامه'], ['brief', 'مشخصات'], ['chat', 'گفتگو با مدیر']] : []).concat([['money', 'مالی و کارکرد'], ['client', 'کارفرما']]);
+    const tab = tabs.some(([k]) => k === q.tab) ? q.tab : tabs[0][0];
+    const kpi = (l, v) => '<div class="stat"><div class="label">' + l + '</div><div class="value">' + v + '</div></div>';
+    view.innerHTML = '<div class="card-head"><span class="muted small">' + esc(p.code) + (p.client ? ' · ' + esc(p.client) : '') + ' · ' + faDigits(p.start_date || '') + (p.end_date ? ' تا ' + faDigits(p.end_date) : '') + '</span>' + (p.status !== 'active' ? badge(p.status, PROJECT_STATUS[p.status]) : '') +
+      '<span class="spacer"></span>' + (work && p.agents_slug ? '<a class="btn light sm" href="#/request?project=' + encodeURIComponent(p.agents_slug) + '">درخواست از مدیر</a>' : '') + '<button class="btn light sm" data-edit>ویرایش</button></div>' +
+      (c === 'off' ? '<div class="card connect"><div><b>این پروژه به ایجنت‌ها وصل نیست</b><div class="small muted">با وصل کردن، مشخصات برای ایجنت مدیر می‌رود و برنامه، خروجی‌ها و گفتگو همین‌جا باز می‌شود.</div></div><a class="btn" href="#/new-project?connect=' + p.id + '">وصل کردن به ایجنت‌ها</a></div>' : S.workErr && !S.work ? workNote() : '') +
+      '<div class="stats">' + (st ? kpi('پیشرفت', faDigits(st.pct) + '٪') + kpi('منتظر تأیید شما', fa(st.awaiting)) + kpi('عقب‌افتاده', st.overdue ? '<span class="neg">' + fa(st.overdue) + ' کار</span>' : '۰') : '') +
+      kpi('مانده بودجه', p.budget ? signed(p.remaining) : '<span class="small muted">ثبت نشده</span>') + kpi('سود / زیان', signed(p.profit)) + '</div>' +
+      '<div class="card"><div class="seg2 mb6">' + tabs.map(([k, t]) => '<a href="#/project/' + p.id + '?tab=' + k + '" class="' + (k === tab ? 'on' : '') + '">' + t + '</a>').join('') + '</div><div id="ptab"><div class="boot">در حال بارگذاری...</div></div></div>';
+    $('[data-edit]', view).onclick = (e) => guard(e.currentTarget, () => editProject(p));
+    const P = $('#ptab', view);
+    if (tab === 'money') {
+      const d = await api('GET', '/api/admin/worklogs?project_id=' + p.id);
+      P.innerHTML = '<div class="kv"><span>مبلغ قرارداد</span><b class="num">' + money(p.contract) + '</b><span>دریافت‌شده</span><b class="num">' + money(p.income) + '</b><span>مانده دریافت</span><b class="num">' + money(p.receivable) + '</b><span>بودجه‌ی اجرایی</span><b class="num">' + (p.budget ? money(p.budget) : 'ثبت نشده') + '</b><span>هزینه‌ی مستقیم</span><b class="num">' + money(p.projectExp) + '</b><span>سهم حقوق کارکنان</span><b class="num">' + money(p.salaryExp) + '</b>' +
+        (p.payment_terms ? '<span>شرایط پرداخت</span><b>' + esc(p.payment_terms) + '</b>' : '') + '</div><div class="actions mt1"><a class="btn light sm" href="#/entry">ثبت هزینه یا درآمد</a></div>' +
+        '<h3 class="mt1">ساعت کارکرد کارکنان: ' + faHours(d.total) + '</h3>' + bars(d.byUser.map((x) => ({ name: x.name, value: x.hours })), (v) => faHours(v) + ' ساعت');
+      paint(P);
+    } else if (tab === 'client') await clientTab(P, p);
+    else { P.className = 'wk'; await W.projectTab(P, tab, p.agents_slug, p.agents_issue); }
+  }
+
+  async function clientTab(P, p) {
+    const list = await api('GET', '/api/admin/clients');
+    const c = list.find((x) => x.id === p.client_id) || list.find((x) => p.agents_slug && x.agents_slug === p.agents_slug);
+    if (!c) { P.innerHTML = '<p>برای این پروژه کارفرمایی ثبت نشده است.</p><button class="btn sm" data-e>انتخاب کارفرما</button> <a class="btn light sm" href="#/clients">کارفرمای جدید</a>'; $('[data-e]', P).onclick = (e) => guard(e.currentTarget, () => editProject(p)); return; }
+    P.innerHTML = '<p><b>' + esc(c.name) + '</b>' + (c.phone ? ' · <span class="num">' + esc(c.phone) + '</span>' : '') + ' ' + (c.connected ? badge('approved', 'به تلگرام وصل است') : badge('pending', 'هنوز به تلگرام وصل نشده')) + '</p>' +
+      (c.connected ? '<button class="btn" data-r>ارسال گزارش به کارفرما</button>' : '<p>این کد را به کارفرما بدهید تا در ربات <b class="ltr">@tarahweb_agency_bot</b> بفرستد:</p><p class="code-box">' + esc(c.link_code) + '</p>');
+    const b = $('[data-r]', P); if (b) b.onclick = () => guard(b, () => reportModal(c, p.id));
+  }
+  async function reportModal(c, pid) {
+    const pv = await api('GET', '/api/admin/clients/' + c.id + '/preview' + (pid ? '?project_id=' + pid : ''));
+    modal('ارسال گزارش به ' + c.name, '<p class="small muted">متن از وضعیت پروژه ساخته شده؛ ویرایش کنید و بفرستید.</p><label class="field"><span>متن گزارش</span><textarea name="msg" rows="12">' + esc(pv.message) + '</textarea></label>',
+      { wide: true, submitText: 'ارسال به تلگرام کارفرما', onSubmit: async (f) => { await api('POST', '/api/admin/clients/' + c.id + '/report', { message: f.msg.value }); toast('گزارش ارسال شد ✓', 'ok'); } });
   }
 
   /* ===================== مدیر: کاربران ===================== */
@@ -746,11 +983,11 @@
     const rows = await api('GET', '/api/admin/users');
     view.innerHTML = '<div class="card"><div class="card-head"><h2>کاربران</h2><span class="spacer"></span><button class="btn" data-add>+ کاربر جدید</button></div>' +
       table(['نام', 'نام کاربری', 'نقش', 'حقوق ماهانه', 'ساعت این ماه', 'وضعیت', ''],
-        rows.map((u) => [esc(u.full_name) + (u.must_change_password ? ' <span class="small muted">(هنوز رمز را عوض نکرده)</span>' : ''), '<span class="num">' + esc(u.username) + '</span>',
+        rows.map((u) => { const lock = S.me.role !== 'admin' && (u.role === 'admin' || u.role === 'manager'); return [esc(u.full_name) + (u.must_change_password ? ' <span class="small muted">(هنوز رمز را عوض نکرده)</span>' : ''), '<span class="num">' + esc(u.username) + '</span>',
           esc(ROLE[u.role]), money(u.monthly_salary), u.role !== 'admin' ? faHours(u.month_hours) : '—', u.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
-          '<div class="actions"><button class="btn light sm" data-edit="' + u.id + '">ویرایش</button><button class="btn light sm" data-pass="' + u.id + '">رمز جدید</button></div>'])) +
+          lock ? '<span class="small muted">فقط صاحب شرکت</span>' : '<div class="actions"><button class="btn light sm" data-edit="' + u.id + '">ویرایش</button><button class="btn light sm" data-pass="' + u.id + '">رمز جدید</button></div>']; })) +
       '<p class="hint">کاربران حذف نمی‌شوند تا سوابقشان بماند؛ برای پایان همکاری، کاربر را غیرفعال کنید. کاربر غیرفعال دیگر نمی‌تواند وارد شود.</p></div>';
-    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — فقط ثبت کارکرد'], ['accountant', 'حسابدار — ثبت هزینه، درآمد و کارکرد خودش'], ['manager', 'مدیر پیگیری — فقط پنل ایجنت‌ها، بدون دسترسی به ساختار'], ['admin', 'مدیر — دسترسی کامل']], v || 'employee') + '</select></label>';
+    const roleSel = (v) => '<label class="field"><span>نقش</span><select name="role">' + options([['employee', 'کارشناس — ثبت کارکرد و کارهای خودش'], ['accountant', 'حسابدار — ثبت هزینه، درآمد و کارکرد خودش']].concat(S.me.role === 'admin' ? [['manager', 'مدیر پیگیری — همه‌ی کارهای شرکت، بدون بک‌اند و دیتابیس'], ['admin', 'صاحب شرکت — دسترسی کامل']] : []), v || 'employee') + '</select></label>';
     $('[data-add]', view).onclick = () => modal('کاربر جدید',
       '<label class="field"><span>نام و نام خانوادگی</span><input name="full_name" required maxlength="100"></label>' +
       '<label class="field"><span>نام کاربری (انگلیسی، برای ورود)</span><input name="username" class="ltr" required pattern="[A-Za-z0-9._\\-]{3,32}" placeholder="ali.rezaei"></label>' +
@@ -798,14 +1035,21 @@
     view.innerHTML = '<div class="grid two"><div class="card"><div class="card-head"><h2>دسته‌های هزینه</h2><span class="spacer"></span><button class="btn sm" data-add>+ دسته جدید</button></div>' +
       table(['نوع', 'نام دسته', 'وضعیت', ''], cats.map((c) => [esc(EXP_KINDS[c.kind]), esc(c.name), c.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
         '<button class="btn light sm" data-toggle="' + c.id + '" data-active="' + (c.active ? 1 : 0) + '">' + (c.active ? 'غیرفعال کن' : 'فعال کن') + '</button>']), { tall: true }) + '</div>' +
-      '<div class="card"><h2>پشتیبان‌گیری</h2><p>همه داده‌ها در یک فایل گوگل‌شیت در Google Drive شما ذخیره می‌شود. سیستم هر شب ساعت ۳ یک کپی کامل در پوشه «HR Panel — پشتیبان‌ها» می‌گذارد (۱۴ نسخه آخر).</p>' +
-      '<div class="actions"><button type="button" class="btn" data-backup>همین حالا پشتیبان بگیر</button></div><div data-backup-out></div></div></div>' +
+      (S.me.role !== 'admin' ? '</div>' : '<div><div class="card"><h2>پشتیبان‌گیری</h2><p>همه داده‌ها در یک فایل گوگل‌شیت در Google Drive شما ذخیره می‌شود. سیستم هر شب ساعت ۳ یک کپی کامل در پوشه «HR Panel — پشتیبان‌ها» می‌گذارد (۱۴ نسخه آخر).</p>' +
+      '<div class="actions"><button type="button" class="btn" data-backup>همین حالا پشتیبان بگیر</button></div><div data-backup-out></div></div>' +
+      (S.v2 ? '<div class="card"><h2>اتصال به گیت‌هاب</h2><p>' + (S.github ? badge('approved', 'توکن ثبت شده') : badge('rejected', 'توکن ثبت نشده')) + ' این توکن کار ایجنت‌ها را به سامانه وصل می‌کند. فقط روی سرور می‌ماند و بعد از ثبت دیگر نمایش داده نمی‌شود.</p>' +
+        '<form class="form" data-gh><label class="field"><span>توکن جدید (با github_pat_ شروع می‌شود)</span><input name="token" type="password" class="ltr" autocomplete="off" required></label><button class="btn" type="submit">ثبت توکن</button></form></div>' : '') + '</div></div>') +
       '<div class="card"><h2>سوابق تغییرات</h2>' + table(['زمان', 'کاربر', 'عملیات', 'جزئیات'], audit.map((a) => [dateFa(a.at), esc(a.user), esc(a.action), esc(a.details)]), { tall: true }) + '</div>';
     $('[data-add]', view).onclick = () => modal('دسته هزینه جدید', '<label class="field"><span>نوع</span><select name="kind">' + options(Object.entries(EXP_KINDS), 'general') + '</select></label>' +
       '<label class="field"><span>نام دسته</span><input name="name" required maxlength="80"></label>', {
       onSubmit: async (form) => { await api('POST', '/api/admin/categories', { kind: form.kind.value, name: form.name.value }); toast('اضافه شد.', 'ok'); await viewSettings(view); }
     });
-    $('[data-backup]', view).onclick = (e) => guard(e.currentTarget, async () => {
+    const gf = $('[data-gh]', view);
+    if (gf) gf.onsubmit = (e) => { e.preventDefault(); guard($('button', gf), async () => {
+      await api('POST', '/api/system/github-token', { token: gf.token.value });
+      S.github = true; S.work = null; S.workErr = ''; toast('توکن ثبت شد ✓', 'ok'); await viewSettings(view);
+    }); };
+    if ($('[data-backup]', view)) $('[data-backup]', view).onclick = (e) => guard(e.currentTarget, async () => {
       const r = await api('POST', '/api/admin/backup', {});
       $('[data-backup-out]', view).innerHTML = '<div class="status-line ok">پشتیبان «' + esc(r.name) + '» ساخته شد.</div>' +
         '<div class="actions"><a class="btn light sm" target="_blank" rel="noopener" href="' + esc(r.folder) + '">پوشه پشتیبان‌ها</a>' +
@@ -841,7 +1085,7 @@
   const filesLinks = (arr) => (arr && arr.length) ? '<div class="assign-files">📎 ' + arr.map((f) => '<a href="' + esc(f.url) + '" target="_blank" rel="noopener">' + esc(f.name) + '</a>').join(' · ') + '</div>' : '';
 
   async function viewAssignments(view) {
-    if (S.me.role === 'admin') return viewAssignmentsAdmin(view);
+    if (isMgmt()) return viewAssignmentsAdmin(view);
     return viewAssignmentsWorker(view);
   }
 
@@ -949,47 +1193,28 @@
       '<div data-duewrap class="hidden">' + dateInput('due', S.today) + '</div>';
   }
 
-  function viewManagerInfo(view) {
-    view.innerHTML = '<div class="card"><h2>مدیر پیگیری</h2>' +
-      '<p>حساب شما برای کار با <b>پنل ایجنت‌ها</b> است، نه این پنل.</p>' +
-      '<p>برای پیگیری کارها، تأیید خروجی‌ها، پاسخ به مدیرعامل و سپردن کار به کارشناس‌ها، این آدرس را باز کنید و با همین یوزر و رمز وارد شوید:</p>' +
-      '<p><a href="https://tarahwebco.github.io/hr-panel/agents/" target="_blank" rel="noopener">https://tarahwebco.github.io/hr-panel/agents/</a></p>' +
-      '<p class="muted small">در آن پنل، گزینه‌ی «ورود مدیر پیگیری» را بزنید.</p></div>';
-  }
-
   async function viewClients(view) {
-    const [clients, slugs] = await Promise.all([api('GET', '/api/admin/clients'), api('GET', '/api/admin/agents-projects').catch(() => [])]);
-    const rows = clients.map((c) => [
-      '<b>' + esc(c.name) + '</b>', c.phone ? '<span class="num ltr">' + esc(c.phone) + '</span>' : '—',
-      c.agents_slug ? esc(c.agents_slug) : badge('warn', 'بدون پروژه'),
-      c.connected ? badge('ok', 'متصل') : badge('neutral', 'کد: ' + esc(c.link_code)),
-      (c.connected && c.agents_slug ? '<button class="btn sm" data-report="' + c.id + '">ارسال گزارش</button> ' : '') +
-      (!c.connected ? '<button class="btn light sm" data-connect="' + c.id + '">کد اتصال</button> ' : '') +
-      '<button class="btn light sm" data-edit="' + c.id + '">ویرایش</button>'
-    ]);
+    const [clients] = await Promise.all([api('GET', '/api/admin/clients'), getProjects(true)]);
+    const rows = clients.map((c) => ['<b>' + esc(c.name) + '</b>' + (c.active ? '' : ' ' + badge('inactive', 'غیرفعال')), c.phone ? '<span class="num ltr">' + esc(c.phone) + '</span>' : '—',
+      (c.projects || []).map((p) => '<a href="#/project/' + p.id + '">' + esc(p.title) + '</a>').join('، ') || badge('pending', 'بدون پروژه'),
+      c.connected ? badge('approved', 'متصل') : badge('neutral', 'کد: ' + esc(c.link_code)),
+      '<div class="actions">' + (c.connected ? '<button class="btn sm" data-report="' + c.id + '">ارسال گزارش</button>' : '<button class="btn light sm" data-connect="' + c.id + '">کد اتصال</button>') + '<button class="btn light sm" data-edit="' + c.id + '">ویرایش</button></div>']);
     view.innerHTML = '<div class="card"><div class="card-head"><h2>کارفرمایان</h2><span class="spacer"></span><button class="btn" data-new>+ کارفرمای جدید</button></div>' +
-      '<div class="muted small mb6">برای هر کارفرما یک پروژه‌ی پنل ایجنت‌ها تعیین کنید. کارفرما با کد اختصاصی ربات را Start می‌زند و کد را می‌فرستد؛ <b>خودکار</b> وصل می‌شود. بعد با «ارسال گزارش» وضعیت پروژه و سؤال‌ها را برایش می‌فرستید.</div>' +
-      table(['کارفرما', 'تماس', 'پروژه‌ی ایجنت‌ها', 'وضعیت اتصال', ''], rows, { empty: 'هنوز کارفرمایی ثبت نشده.' }) + '</div>';
-
-    const slugOptions = (sel) => '<label>پروژه‌ی پنل ایجنت‌ها<select name="agents_slug">' + options([['', '— بعداً —']].concat(slugs.map((x) => [x, x])), sel || '') + '</select></label>';
-    const form = (c) => '<label>نام کارفرما / برند<input name="name" required value="' + esc((c && c.name) || '') + '"></label>' +
-      '<label>شماره تماس<input name="phone" class="ltr" value="' + esc((c && c.phone) || '') + '"></label>' + slugOptions(c && c.agents_slug);
-
-    $('[data-new]', view).onclick = () => modal('کارفرمای جدید', form(), { submitText: 'ثبت', onSubmit: async (f) => {
-      const res = await api('POST', '/api/admin/clients', { name: $('[name=name]', f).value, phone: $('[name=phone]', f).value, agents_slug: $('[name=agents_slug]', f).value });
-      toast('کارفرما ثبت شد. کد اتصال: ' + res.link_code, 'ok'); await viewClients(view);
-    } });
-    view.querySelectorAll('[data-edit]').forEach((b) => b.onclick = () => { const c = clients.find((x) => x.id == b.dataset.edit); modal('ویرایش کارفرما', form(c) + '<label class="check"><input type="checkbox" name="active"' + (c.active ? ' checked' : '') + '> فعال</label>',
-      { submitText: 'ذخیره', onSubmit: async (f) => { await api('PUT', '/api/admin/clients/' + c.id, { name: $('[name=name]', f).value, phone: $('[name=phone]', f).value, agents_slug: $('[name=agents_slug]', f).value, active: $('[name=active]', f).checked }); toast('ذخیره شد', 'ok'); await viewClients(view); } }); });
-    view.querySelectorAll('[data-connect]').forEach((b) => b.onclick = () => { const c = clients.find((x) => x.id == b.dataset.connect);
-      modal('کد اتصال کارفرما', '<p>این کد را به کارفرما بدهید. کارفرما ربات تلگرام <b class="ltr">@tarahweb_agency_bot</b> را باز می‌کند، <b>Start</b> می‌زند و این کد را می‌فرستد:</p><p class="code-box">' + esc(c.link_code) + '</p><p class="small muted">به‌محض فرستادن کد، خودکار وصل می‌شود. برای دیدن نتیجه، دکمه‌ی زیر را بزنید.</p>',
-        { submitText: 'بررسی وضعیت اتصال', onSubmit: async () => { const res = await api('POST', '/api/admin/clients/' + c.id + '/connect'); toast(res.connected ? 'کارفرما وصل شد ✓' : 'هنوز کد را نفرستاده؛ کمی بعد دوباره بررسی کنید.', res.connected ? 'ok' : 'info'); await viewClients(view); } }); });
-    view.querySelectorAll('[data-report]').forEach((b) => b.onclick = () => guard(b, async () => {
-      const pv = await api('GET', '/api/admin/clients/' + b.dataset.report + '/preview');
-      modal('ارسال گزارش به کارفرما', '<p class="small muted">متن زیر از وضعیت پروژه ساخته شده؛ می‌توانید ویرایش کنید، سؤال‌ها را کامل کنید و بعد بفرستید.</p>' +
-        '<label>متن گزارش<textarea name="msg" rows="12">' + esc(pv.message) + '</textarea></label>',
-        { wide: true, submitText: 'ارسال به تلگرام کارفرما', onSubmit: async (f) => { await api('POST', '/api/admin/clients/' + b.dataset.report + '/report', { message: $('[name=msg]', f).value }); toast('گزارش برای کارفرما ارسال شد ✓', 'ok'); } });
-    }));
+      '<p class="hint">کارفرما کد اختصاصی‌اش را در ربات <b class="ltr">@tarahweb_agency_bot</b> می‌فرستد و خودکار وصل می‌شود. بعد می‌توانید گزارش پروژه را برایش بفرستید.</p>' +
+      table(['کارفرما', 'تماس', 'پروژه', 'تلگرام', ''], rows, { empty: 'هنوز کارفرمایی ثبت نشده.' }) + '</div>';
+    const form = (c) => '<label class="field"><span>نام کارفرما / برند</span><input name="name" required maxlength="120" value="' + esc(c ? c.name : '') + '"></label><label class="field"><span>شماره تماس</span><input name="phone" class="ltr" maxlength="40" value="' + esc(c ? c.phone : '') + '"></label>' +
+      (c && (c.projects || []).length > 1 ? '' : '<label class="field"><span>پروژه</span><select name="project_id">' + options(S.projects.map((p) => [p.id, p.title]), c && c.projects && c.projects[0] ? c.projects[0].id : '', { blank: '— بعداً —' }) + '</select></label>');
+    const read = (f) => ({ name: $('[name=name]', f).value, phone: f.phone.value, project_id: f.project_id ? f.project_id.value || null : undefined });
+    $('[data-new]', view).onclick = () => modal('کارفرمای جدید', form(), { submitText: 'ثبت', onSubmit: async (f) => { const r = await api('POST', '/api/admin/clients', read(f)); toast('ثبت شد. کد اتصال: ' + r.link_code, 'ok'); await viewClients(view); } });
+    view.onclick = (e) => {
+      const b = e.target.closest('[data-edit],[data-connect],[data-report]'); if (!b) return;
+      const c = clients.find((x) => String(x.id) === (b.dataset.edit || b.dataset.connect || b.dataset.report));
+      if (b.dataset.edit) modal('ویرایش کارفرما', form(c) + '<label class="check"><input type="checkbox" name="active"' + (c.active ? ' checked' : '') + '> فعال</label>',
+        { onSubmit: async (f) => { await api('PUT', '/api/admin/clients/' + c.id, Object.assign(read(f), { active: f.active.checked })); toast('ذخیره شد', 'ok'); await viewClients(view); } });
+      else if (b.dataset.report) guard(b, () => reportModal(c));
+      else modal('کد اتصال کارفرما', '<p>این کد را به کارفرما بدهید تا در ربات <b class="ltr">@tarahweb_agency_bot</b> بفرستد:</p><p class="code-box">' + esc(c.link_code) + '</p>',
+        { submitText: 'بررسی وضعیت اتصال', onSubmit: async () => { const r = await api('POST', '/api/admin/clients/' + c.id + '/connect'); toast(r.connected ? 'کارفرما وصل شد ✓' : 'هنوز کد را نفرستاده است.', r.connected ? 'ok' : ''); await viewClients(view); } });
+    };
   }
 
   const VIEWS = {
@@ -997,7 +1222,9 @@
     expense: (v) => expenseForm(v),
     income: (v) => incomeForm(v),
     records: viewRecords,
-    dashboard: viewDashboard,
+    overview: viewOverview,
+    project: viewProject,
+    'new-project': viewNewProject,
     approvals: viewApprovals,
     worklogs: viewWorklogs,
     salary: viewSalary,
@@ -1007,10 +1234,17 @@
     projects: viewProjects,
     users: viewUsers,
     assignments: viewAssignments,
-    'mgr-info': viewManagerInfo,
     clients: viewClients,
     settings: viewSettings
   };
 
+  W.init({ api, setTitle, route });
+  // به‌روزرسانی خودکار صفحه‌های کار ایجنت‌ها، فقط وقتی کاربر مشغول نوشتن یا دیدن جزئیات نیست
+  setInterval(async () => {
+    if (!isMgmt() || !S.work || document.hidden || $('#modal-root').innerHTML || $('.drawer-bg') || document.querySelector('details[open]')) return;
+    const { tab } = parseHash(), a = document.activeElement;
+    if (tab === 'new-project' || tab === 'request' || !(WORK_VIEWS.includes(tab) || ['', 'overview', 'project', 'projects'].includes(tab)) || (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName))) return;
+    try { await ensureWork(true); if (!$('.drawer-bg') && parseHash().tab === tab) route(); } catch (_) { /* ignore */ }
+  }, 180000);
   document.addEventListener('DOMContentLoaded', boot);
 })();
