@@ -111,14 +111,16 @@
     const jd = Math.min(+m[3], jm <= 6 ? 31 : jm <= 11 ? 30 : 29);
     return jy + '/' + String(jm).padStart(2, '0') + '/' + String(jd).padStart(2, '0');
   }
-  function autoPayments(total, start, end, count) {
-    const a = start.split('/').map(Number), b = end.split('/').map(Number);
-    let n = count;
-    if (!n && a.length === 3 && b.length === 3) n = Math.max(1, (b[0] * 12 + b[1]) - (a[0] * 12 + a[1]) + (b[2] >= a[2] ? 1 : 0));
-    n = Math.min(n || 1, 120);
-    if (!total) return [];
-    const part = Math.floor(total / n);
-    return Array.from({ length: n }, (_, i) => ({ method: 'نقد', date: addMonths(start, i), amount: i === n - 1 ? total - part * (n - 1) : part, check_no: '' }));
+  // یک قسط نقد (تاریخ شروع) و باقی‌مانده در چند چک ماهانه
+  function splitPayments(total, cash, count, start, firstCheck) {
+    const list = [];
+    cash = Math.min(cash, total);
+    if (cash) list.push({ method: 'نقد', date: start, amount: cash, check_no: '' });
+    const rest = total - cash, n = Math.min(count, 60);
+    if (!rest || !n) return list;
+    const part = Math.floor(rest / n), first = firstCheck || addMonths(start, 1);
+    for (let i = 0; i < n; i++) list.push({ method: 'چک', date: addMonths(first, i), amount: i === n - 1 ? rest - part * (n - 1) : part, check_no: '' });
+    return list;
   }
 
   const num = (v) => v ? Number(v).toLocaleString('en-US') : '';
@@ -133,8 +135,8 @@
       '<div class="row">' + input('client_address', 'نشانی کارفرما *', d.client_address) + input('business', 'نام کسب‌وکار *', d.business, '', 'مثلاً: مجموعه‌ی یراق کابینت البرز') + '</div>' +
       '<div class="row">' + input('contract_no', 'شماره‌ی قرارداد', d.contract_no, 'ltr', 'خالی = خودکار') + input('contract_date', 'تاریخ قرارداد', d.contract_date, 'ltr', 'خالی = تاریخ شروع') + '</div>' +
       '<div class="field"><span class="flabel">خدمات این قرارداد *</span><div class="row">' + services.map(([k, t]) => '<label class="check"><input type="checkbox" data-svc value="' + k + '"' + (d.services.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') + '</div></div>' +
-      '<div class="field"><span class="flabel">اقساط پرداخت * (برای چک، شماره‌ی چک لازم است)</span><div class="table-wrap"><table><thead><tr><th>روش</th><th>سررسید</th><th>مبلغ (تومان)</th><th>شماره‌ی چک</th><th></th></tr></thead><tbody data-pays></tbody></table></div>' +
-      '<div class="actions"><button type="button" class="btn light sm" data-add>+ قسط</button><button type="button" class="btn light sm" data-auto>تقسیم خودکار</button><span class="small" data-sum></span></div></div>' +
+      '<div class="field"><span class="flabel">اقساط پرداخت * — بخشی نقد و بخشی چک</span><div class="row">' + input('split_cash', 'مبلغ نقد (تومان)', '', 'ltr') + input('split_count', 'تعداد چک', '', 'ltr') + input('split_first', 'سررسید اولین چک', '', 'ltr', 'خالی = یک ماه بعد از شروع') + '</div><p class="hint">با پر کردن این سه مورد، جدول زیر ساخته می‌شود. هر ردیف را می‌توانید دستی تغییر دهید. هزینه‌ی تبلیغات ماهانه جزو این مبلغ نیست.</p><div class="table-wrap"><table><thead><tr><th>روش</th><th>سررسید</th><th>مبلغ (تومان)</th><th>شماره‌ی چک</th><th></th></tr></thead><tbody data-pays></tbody></table></div>' +
+      '<div class="actions"><button type="button" class="btn light sm" data-add>+ قسط</button><span class="small" data-sum></span></div></div>' +
       '<div class="row">' + area('outputs', 'خروجی‌ها و تعداد * — هر خط: عنوان | تعداد', d.outputs, 5, 'ریلز اینستاگرام | 8 در ماه') + area('timeline', 'زمان‌بندی * — هر خط: مرحله | زمان', d.timeline, 5) + '</div>' +
       '<div class="row">' + input('gift_title', 'خدمت هدیه (اختیاری)', d.gift_title) + input('gift_amount', 'ارزش هدیه (تومان)', num(d.gift_amount), 'ltr') + '</div>' +
       area('extra', 'شرایط اختصاصی (اختیاری) — هر خط یک بند', d.extra, 3) + '</div>';
@@ -150,8 +152,13 @@
     const payRow = (x) => '<tr><td><select data-f="method"><option' + (x.method !== 'چک' ? ' selected' : '') + '>نقد</option><option' + (x.method === 'چک' ? ' selected' : '') + '>چک</option></select></td>' +
       '<td><input data-f="date" class="ltr" value="' + esc(x.date || '') + '" placeholder="1405/10/05"></td><td><input data-f="amount" class="ltr" inputmode="numeric" value="' + num(x.amount) + '"></td>' +
       '<td><input data-f="check_no" class="ltr" value="' + esc(x.check_no || '') + '"></td><td><button type="button" class="btn light sm" data-del aria-label="حذف قسط">✕</button></td></tr>';
-    // تا وقتی اقساط دستی تغییر نکرده، با تغییر مبلغ و تاریخ دوباره تقسیم می‌شود
-    let auto = !d.payments.length;
+    const part = (n) => root.querySelector('[data-c=' + n + ']');
+    // مقدارهای تقسیم از روی اقساط ذخیره‌شده
+    const cashSaved = d.payments.filter((x) => x.method !== 'چک').reduce((a, x) => a + x.amount, 0);
+    const checksSaved = d.payments.filter((x) => x.method === 'چک');
+    part('split_cash').value = num(cashSaved);
+    part('split_count').value = checksSaved.length || '';
+    part('split_first').value = checksSaved.length ? checksSaved[0].date : '';
     const sum = () => {
       const s = [...body.querySelectorAll('[data-f=amount]')].reduce((a, x) => a + amount(x.value), 0), diff = total() - s;
       const el = root.querySelector('[data-sum]');
@@ -159,17 +166,19 @@
       el.classList.toggle('neg', !!diff && !!total());
     };
     const fill = (list) => { body.innerHTML = list.map(payRow).join(''); sum(); };
-    const redo = () => fill(autoPayments(total(), val('start_date'), val('end_date'), amount(val('installments'))));
-    if (auto) redo(); else fill(d.payments);
+    const redo = () => {
+      const cash = amount(part('split_cash').value), count = amount(part('split_count').value);
+      if (total() && (cash || count) && val('start_date')) fill(splitPayments(total(), cash, count, val('start_date'), toEn(part('split_first').value).trim()));
+      else sum();
+    };
+    fill(d.payments);
     form.addEventListener('input', (e) => {
       const t = e.target;
-      if (t.matches('[data-f=amount], [data-c=gift_amount]')) t.value = num(amount(t.value));
-      if (t.closest('[data-pays]')) auto = false;
-      if (auto && ['contract_amount', 'start_date', 'end_date', 'installments'].indexOf(t.name) >= 0) redo(); else sum();
+      if (t.matches('[data-f=amount], [data-c=gift_amount], [data-c=split_cash]')) t.value = num(amount(t.value));
+      if (t.matches('[data-c^=split_]')) redo(); else sum();
     });
-    root.querySelector('[data-auto]').onclick = () => { auto = true; redo(); };
-    root.querySelector('[data-add]').onclick = () => { auto = false; body.insertAdjacentHTML('beforeend', payRow({})); sum(); };
-    body.onclick = (e) => { const b = e.target.closest('[data-del]'); if (b) { auto = false; b.closest('tr').remove(); sum(); } };
+    root.querySelector('[data-add]').onclick = () => { body.insertAdjacentHTML('beforeend', payRow({})); sum(); };
+    body.onclick = (e) => { const b = e.target.closest('[data-del]'); if (b) { b.closest('tr').remove(); sum(); } };
     // مقادیر فرم برای ذخیره
     return () => {
       const v = {};
