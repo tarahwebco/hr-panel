@@ -261,7 +261,7 @@
     if (!getToken()) return renderLogin();
     try {
       const me = await api('GET', '/api/me');
-      S.me = me.user; S.today = me.today; S.cfg = me.config; S.v2 = me.version >= 2; S.github = !!me.config.github;
+      S.me = me.user; S.today = me.today; S.cfg = me.config; S.v2 = me.version >= 2; S.v3 = me.version >= 3; S.github = !!me.config.github;
     } catch (err) {
       if (getToken()) $('#app').innerHTML = '<div class="login-wrap"><div class="card login"><div class="status-line bad">' + esc(err.message) + '</div>' +
         '<button class="btn block" type="button" data-retry>تلاش دوباره</button></div></div>';
@@ -819,6 +819,8 @@
 
   /* ===================== پروژه‌ها ===================== */
 
+  const helpers = { api, esc, guard, toast, toEn };
+
   async function viewProjects(view, q) {
     await getProjects(true);
     const f = q.s || 'active';
@@ -912,7 +914,7 @@
         }
         toast(warning || (ex || (form.connect && form.connect.checked) ? 'ثبت شد و برای ایجنت مدیر رفت ✓' : 'پروژه ثبت شد ✓'), warning ? 'bad' : 'ok');
         S.projects = null; S.work = null;
-        location.hash = '#/project/' + id;
+        location.hash = '#/project/' + id + (ex ? '' : '?new=1');
       });
     };
   }
@@ -942,11 +944,12 @@
     const c = connState(p);
     if (c !== 'off' && S.v2 && !S.work) { try { await ensureWork(); p = findProject(p.id) || p; } catch (_) { /* در صفحه نشان داده می‌شود */ } }
     const work = c !== 'off' && S.work, st = work && p.agents_slug ? W.stats(p.agents_slug) : null;
-    const tabs = (work ? [['status', 'وضعیت'], ['outputs', 'خروجی‌ها'], ['tasks', 'کارها'], ['plan', 'برنامه'], ['brief', 'مشخصات'], ['chat', 'گفتگو با مدیر']] : []).concat([['money', 'مالی و کارکرد'], ['client', 'کارفرما']]);
+    const tabs = (work ? [['status', 'وضعیت'], ['outputs', 'خروجی‌ها'], ['tasks', 'کارها'], ['plan', 'برنامه'], ['brief', 'مشخصات'], ['chat', 'گفتگو با مدیر']] : []).concat([['money', 'مالی و کارکرد'], ['client', 'کارفرما'], ['contract', 'قرارداد']]);
     const tab = tabs.some(([k]) => k === q.tab) ? q.tab : tabs[0][0];
     const kpi = (l, v) => '<div class="stat"><div class="label">' + l + '</div><div class="value">' + v + '</div></div>';
     view.innerHTML = '<div class="card-head"><span class="muted small">' + esc(p.code) + (p.client ? ' · ' + esc(p.client) : '') + ' · ' + faDigits(p.start_date || '') + (p.end_date ? ' تا ' + faDigits(p.end_date) : '') + '</span>' + (p.status !== 'active' ? badge(p.status, PROJECT_STATUS[p.status]) : '') +
-      '<span class="spacer"></span>' + (work && p.agents_slug ? '<a class="btn light sm" href="#/request?project=' + encodeURIComponent(p.agents_slug) + '">درخواست از مدیر</a>' : '') + '<button class="btn light sm" data-edit>ویرایش</button></div>' +
+      '<span class="spacer"></span><a class="btn sm" href="#/project/' + p.id + '?tab=contract">📄 متن قرارداد</a>' + (work && p.agents_slug ? '<a class="btn light sm" href="#/request?project=' + encodeURIComponent(p.agents_slug) + '">درخواست از مدیر</a>' : '') + '<button class="btn light sm" data-edit>ویرایش</button></div>' +
+      (q.new && tab !== 'contract' ? '<div class="card connect"><div><b>پروژه ثبت شد. متن قرارداد آماده‌ی ساختن است</b><div class="small muted">مشخصات پروژه خودکار در قالب قرارداد قرار می‌گیرد.</div></div><a class="btn" href="#/project/' + p.id + '?tab=contract">📄 دریافت متن قرارداد</a></div>' : '') +
       (c === 'off' ? '<div class="card connect"><div><b>این پروژه به ایجنت‌ها وصل نیست</b><div class="small muted">با وصل کردن، مشخصات برای ایجنت مدیر می‌رود و برنامه، خروجی‌ها و گفتگو همین‌جا باز می‌شود.</div></div><a class="btn" href="#/new-project?connect=' + p.id + '">وصل کردن به ایجنت‌ها</a></div>' : S.workErr && !S.work ? workNote() : '') +
       '<div class="stats">' + (st ? kpi('پیشرفت', faDigits(st.pct) + '٪') + kpi('منتظر تأیید شما', fa(st.awaiting)) + kpi('عقب‌افتاده', st.overdue ? '<span class="neg">' + fa(st.overdue) + ' کار</span>' : '۰') : '') +
       kpi('مانده بودجه', p.budget ? signed(p.remaining) : '<span class="small muted">ثبت نشده</span>') + kpi('سود / زیان', signed(p.profit)) + '</div>' +
@@ -960,6 +963,10 @@
         '<h3 class="mt1">ساعت کارکرد کارکنان: ' + faHours(d.total) + '</h3>' + bars(d.byUser.map((x) => ({ name: x.name, value: x.hours })), (v) => faHours(v) + ' ساعت');
       paint(P);
     } else if (tab === 'client') await clientTab(P, p);
+    else if (tab === 'contract') {
+      if (!S.v3) P.innerHTML = '<div class="status-line warn">برای متن قرارداد، کد جدید سرور (Code.gs) باید در Apps Script قرار بگیرد.</div>';
+      else await window.Contract.tab(P, p.id, helpers);
+    }
     else { P.className = 'wk'; await W.projectTab(P, tab, p.agents_slug, p.agents_issue); }
   }
 
@@ -1035,7 +1042,7 @@
     view.innerHTML = '<div class="grid two"><div class="card"><div class="card-head"><h2>دسته‌های هزینه</h2><span class="spacer"></span><button class="btn sm" data-add>+ دسته جدید</button></div>' +
       table(['نوع', 'نام دسته', 'وضعیت', ''], cats.map((c) => [esc(EXP_KINDS[c.kind]), esc(c.name), c.active ? badge('active', 'فعال') : badge('inactive', 'غیرفعال'),
         '<button class="btn light sm" data-toggle="' + c.id + '" data-active="' + (c.active ? 1 : 0) + '">' + (c.active ? 'غیرفعال کن' : 'فعال کن') + '</button>']), { tall: true }) + '</div>' +
-      (S.me.role !== 'admin' ? '</div>' : '<div><div class="card"><h2>پشتیبان‌گیری</h2><p>همه داده‌ها در یک فایل گوگل‌شیت در Google Drive شما ذخیره می‌شود. سیستم هر شب ساعت ۳ یک کپی کامل در پوشه «HR Panel — پشتیبان‌ها» می‌گذارد (۱۴ نسخه آخر).</p>' +
+      (S.me.role !== 'admin' ? '</div>' : '<div>' + (S.v3 ? '<div class="card" data-company></div>' : '') + '<div class="card"><h2>پشتیبان‌گیری</h2><p>همه داده‌ها در یک فایل گوگل‌شیت در Google Drive شما ذخیره می‌شود. سیستم هر شب ساعت ۳ یک کپی کامل در پوشه «HR Panel — پشتیبان‌ها» می‌گذارد (۱۴ نسخه آخر).</p>' +
       '<div class="actions"><button type="button" class="btn" data-backup>همین حالا پشتیبان بگیر</button></div><div data-backup-out></div></div>' +
       (S.v2 ? '<div class="card"><h2>اتصال به گیت‌هاب</h2><p>' + (S.github ? badge('approved', 'توکن ثبت شده') : badge('rejected', 'توکن ثبت نشده')) + ' این توکن کار ایجنت‌ها را به سامانه وصل می‌کند. فقط روی سرور می‌ماند و بعد از ثبت دیگر نمایش داده نمی‌شود.</p>' +
         '<form class="form" data-gh><label class="field"><span>توکن جدید (با github_pat_ شروع می‌شود)</span><input name="token" type="password" class="ltr" autocomplete="off" required></label><button class="btn" type="submit">ثبت توکن</button></form></div>' : '') + '</div></div>') +
@@ -1044,6 +1051,8 @@
       '<label class="field"><span>نام دسته</span><input name="name" required maxlength="80"></label>', {
       onSubmit: async (form) => { await api('POST', '/api/admin/categories', { kind: form.kind.value, name: form.name.value }); toast('اضافه شد.', 'ok'); await viewSettings(view); }
     });
+    const co = $('[data-company]', view);
+    if (co) await window.Contract.companyCard(co, helpers);
     const gf = $('[data-gh]', view);
     if (gf) gf.onsubmit = (e) => { e.preventDefault(); guard($('button', gf), async () => {
       await api('POST', '/api/system/github-token', { token: gf.token.value });

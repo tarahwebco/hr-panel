@@ -293,3 +293,8 @@ details.box[open] > summary { margin-bottom: .6rem; }
   .headbar { padding: .6rem .8rem; }
   #loaded-at { display: none; }
 }
+
+/* متن قرارداد */
+.contract table input, .contract table select { width: 100%; min-width: 7rem; }
+.contract table select { min-width: 4.5rem; }
+.contract h3 { margin: .4rem 0 0; }
