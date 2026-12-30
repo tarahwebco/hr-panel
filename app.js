@@ -349,6 +349,7 @@
         S.projects.forEach((p) => { const o = old.find((x) => x.code === p.code); if (o) p.id = o.id; });
       }
       S.projects.forEach((p) => { if (p.agents_slug) W.D.titles[p.agents_slug] = p.title; });
+      W.D.all = S.projects;
     }
     return S.projects;
   }

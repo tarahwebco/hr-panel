@@ -174,7 +174,7 @@
     D.issues = d.issues.map(normIssue);
     D.pulls = d.pulls.map(normPull);
     D.runs = d.runs.map(normRun);
-    D.projects = d.projects.map((p) => {
+    D.projects = d.projects.filter((p) => p.slug !== 'misc').map((p) => {
       const i = D.issues.find((x) => x.kind === 'project' && x.project === p.slug);
       return Object.assign(p, { issue: i ? i.n : 0 });
     });
@@ -597,7 +597,15 @@
     setTitle('درخواست از ایجنت مدیر');
     V.innerHTML = '<div class="card"><p class="small muted">برای یک کار موردی. برای پروژه‌ی جدید از <a href="#/new-project">تعریف پروژه</a> استفاده کنید.</p><div id="nform"></div></div>';
     const F = $('#nform');
-      F.innerHTML = '<div class="form-row"><label>پروژه</label><select class="input" id="r-project"><option value="">— به پروژه‌ی خاصی مربوط نیست —</option>' + activeProjects().map((p) => '<option value="' + esc(p.slug) + '"' + (q.project === p.slug ? ' selected' : '') + '>' + esc(titleOf(p)) + '</option>').join('') + '</select></div>' +
+      // همه‌ی پروژه‌های فعال لیست؛ آن‌هایی که هنوز آماده‌ی ایجنت نیستند با دلیلش دیده می‌شوند
+      const all = (D.all || []).filter((p) => p.status === 'active');
+      const ready = all.filter((p) => p.agents_slug).map((p) => [p.agents_slug, p.title])
+        .concat(activeProjects().filter((p) => !(D.all || []).some((x) => x.agents_slug === p.slug)).map((p) => [p.slug, titleOf(p)]));
+      const waiting = all.filter((p) => !p.agents_slug && p.agents_issue), off = all.filter((p) => !p.agents_slug && !p.agents_issue);
+      const dis = (l, why) => l.map((p) => '<option disabled>' + esc(p.title) + ' — ' + why + '</option>').join('');
+      F.innerHTML = '<div class="form-row"><label>پروژه</label><select class="input" id="r-project"><option value="">— به پروژه‌ی خاصی مربوط نیست —</option>' + ready.map(([v, t]) => '<option value="' + esc(v) + '"' + (q.project === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + dis(waiting, 'منتظر ایجنت مدیر') + dis(off, 'وصل نیست') + '</select></div>' +
+        (waiting.length ? '<p class="small muted">منتظر ایجنت مدیر (اگر سؤالی پرسیده، جوابش را بدهید): ' + waiting.map((p) => '<a href="#/project/' + p.id + '">' + esc(p.title) + '</a>').join('، ') + '</p>' : '') +
+        (off.length ? '<p class="small muted">برای وصل کردن به ایجنت‌ها روی نام پروژه بزنید: ' + off.map((p) => '<a href="#/new-project?connect=' + p.id + '">' + esc(p.title) + '</a>').join('، ') + '</p>' : '') +
         '<div class="form-row"><label>عنوان کوتاه</label><input class="input" id="r-title" placeholder="مثلاً: کپشن کمپین یلدا"></div>' +
         '<div class="form-row"><label>چه می‌خواهی؟</label><textarea class="input" id="r-what" rows="4"></textarea></div>' +
         '<div class="form-row"><label>خروجی مورد انتظار (با تعداد)</label><textarea class="input" id="r-out" rows="2"></textarea></div>' +
