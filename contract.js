@@ -100,57 +100,103 @@
   /* ---------- فرم ---------- */
   const COMPANY = [['name', 'نام مشاور (طرف قرارداد)'], ['brand', 'نام مجموعه'], ['national_id', 'کد / شناسه‌ی ملی'], ['phone', 'تلفن'], ['address', 'نشانی'], ['iban', 'شماره‌ی شبا'], ['iban_owner', 'صاحب حساب'], ['bank', 'بانک']];
 
+  /* مشخصات قرارداد؛ داخل فرم تعریف و ویرایش پروژه قرار می‌گیرد */
+  const TEXTS = ['client_title', 'client_name', 'client_national_id', 'client_phone', 'client_address', 'business', 'contract_no', 'contract_date', 'gift_title', 'outputs', 'timeline', 'extra'];
+
+  // ماه بعد در تقویم شمسی
+  function addMonths(key, n) {
+    const m = key.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+    if (!m) return '';
+    const i = +m[1] * 12 + (+m[2] - 1) + n, jy = Math.floor(i / 12), jm = i % 12 + 1;
+    const jd = Math.min(+m[3], jm <= 6 ? 31 : jm <= 11 ? 30 : 29);
+    return jy + '/' + String(jm).padStart(2, '0') + '/' + String(jd).padStart(2, '0');
+  }
+  function autoPayments(total, start, end, count) {
+    const a = start.split('/').map(Number), b = end.split('/').map(Number);
+    let n = count;
+    if (!n && a.length === 3 && b.length === 3) n = Math.max(1, (b[0] * 12 + b[1]) - (a[0] * 12 + a[1]) + (b[2] >= a[2] ? 1 : 0));
+    n = Math.min(n || 1, 120);
+    if (!total) return [];
+    const part = Math.floor(total / n);
+    return Array.from({ length: n }, (_, i) => ({ method: 'نقد', date: addMonths(start, i), amount: i === n - 1 ? total - part * (n - 1) : part, check_no: '' }));
+  }
+
+  const num = (v) => v ? Number(v).toLocaleString('en-US') : '';
+
+  function fields(d, services, h) {
+    const { esc } = h;
+    const input = (name, label, value, cls, ph) => '<label class="field"><span>' + label + '</span><input data-c="' + name + '" value="' + esc(value || '') + '"' + (cls ? ' class="' + cls + '"' : '') + (ph ? ' placeholder="' + ph + '"' : '') + '></label>';
+    const area = (name, label, value, rows, ph) => '<label class="field"><span>' + label + '</span><textarea data-c="' + name + '" rows="' + rows + '"' + (ph ? ' placeholder="' + ph + '"' : '') + '>' + esc(value || '') + '</textarea></label>';
+    return '<div class="form contract" data-contract><h3>مشخصات قرارداد</h3><p class="hint">مواردِ ستاره‌دار تا کامل نشوند، فایل قرارداد دانلود نمی‌شود. خودِ پروژه را می‌شود ناقص ثبت کرد و بعداً کامل کرد.</p>' +
+      '<div class="row"><label class="field"><span>عنوان کارفرما *</span><select data-c="client_title">' + ['آقای', 'خانم', 'شرکت'].map((t) => '<option' + (t === d.client_title ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
+      input('client_name', 'نام کامل در قرارداد *', d.client_name, '', 'خالی = نام کارفرمای بالا') + input('client_national_id', 'کد ملی / شناسه‌ی ملی *', d.client_national_id, 'ltr') + input('client_phone', 'تلفن *', d.client_phone, 'ltr', 'خالی = تلفن کارفرما') + '</div>' +
+      '<div class="row">' + input('client_address', 'نشانی کارفرما *', d.client_address) + input('business', 'نام کسب‌وکار *', d.business, '', 'مثلاً: مجموعه‌ی یراق کابینت البرز') + '</div>' +
+      '<div class="row">' + input('contract_no', 'شماره‌ی قرارداد', d.contract_no, 'ltr', 'خالی = خودکار') + input('contract_date', 'تاریخ قرارداد', d.contract_date, 'ltr', 'خالی = تاریخ شروع') + '</div>' +
+      '<div class="field"><span class="flabel">خدمات این قرارداد *</span><div class="row">' + services.map(([k, t]) => '<label class="check"><input type="checkbox" data-svc value="' + k + '"' + (d.services.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') + '</div></div>' +
+      '<div class="field"><span class="flabel">اقساط پرداخت * (برای چک، شماره‌ی چک لازم است)</span><div class="table-wrap"><table><thead><tr><th>روش</th><th>سررسید</th><th>مبلغ (تومان)</th><th>شماره‌ی چک</th><th></th></tr></thead><tbody data-pays></tbody></table></div>' +
+      '<div class="actions"><button type="button" class="btn light sm" data-add>+ قسط</button><button type="button" class="btn light sm" data-auto>تقسیم خودکار</button><span class="small" data-sum></span></div></div>' +
+      '<div class="row">' + area('outputs', 'خروجی‌ها و تعداد * — هر خط: عنوان | تعداد', d.outputs, 5, 'ریلز اینستاگرام | 8 در ماه') + area('timeline', 'زمان‌بندی * — هر خط: مرحله | زمان', d.timeline, 5) + '</div>' +
+      '<div class="row">' + input('gift_title', 'خدمت هدیه (اختیاری)', d.gift_title) + input('gift_amount', 'ارزش هدیه (تومان)', num(d.gift_amount), 'ltr') + '</div>' +
+      area('extra', 'شرایط اختصاصی (اختیاری) — هر خط یک بند', d.extra, 3) + '</div>';
+  }
+
+  // form: فرم پروژه (برای خواندن مبلغ، تاریخ‌ها و تعداد اقساط)
+  function bind(form, d, h) {
+    const { esc, toEn } = h;
+    const root = form.querySelector('[data-contract]'), body = root.querySelector('[data-pays]');
+    const amount = (s) => Number(toEn(s).replace(/[^\d]/g, '')) || 0;
+    const val = (n) => form.elements[n] ? toEn(form.elements[n].value).trim() : '';
+    const total = () => amount(val('contract_amount'));
+    const payRow = (x) => '<tr><td><select data-f="method"><option' + (x.method !== 'چک' ? ' selected' : '') + '>نقد</option><option' + (x.method === 'چک' ? ' selected' : '') + '>چک</option></select></td>' +
+      '<td><input data-f="date" class="ltr" value="' + esc(x.date || '') + '" placeholder="1405/10/05"></td><td><input data-f="amount" class="ltr" inputmode="numeric" value="' + num(x.amount) + '"></td>' +
+      '<td><input data-f="check_no" class="ltr" value="' + esc(x.check_no || '') + '"></td><td><button type="button" class="btn light sm" data-del aria-label="حذف قسط">✕</button></td></tr>';
+    // تا وقتی اقساط دستی تغییر نکرده، با تغییر مبلغ و تاریخ دوباره تقسیم می‌شود
+    let auto = !d.payments.length;
+    const sum = () => {
+      const s = [...body.querySelectorAll('[data-f=amount]')].reduce((a, x) => a + amount(x.value), 0), diff = total() - s;
+      const el = root.querySelector('[data-sum]');
+      el.textContent = !total() ? 'مبلغ کل قرارداد را بالا وارد کنید.' : 'جمع اقساط: ' + fa(num(s) || '0') + (diff ? ' — ' + fa(num(Math.abs(diff))) + (diff > 0 ? ' تومان کمتر از مبلغ قرارداد' : ' تومان بیشتر از مبلغ قرارداد') : ' ✓');
+      el.classList.toggle('neg', !!diff && !!total());
+    };
+    const fill = (list) => { body.innerHTML = list.map(payRow).join(''); sum(); };
+    const redo = () => fill(autoPayments(total(), val('start_date'), val('end_date'), amount(val('installments'))));
+    if (auto) redo(); else fill(d.payments);
+    form.addEventListener('input', (e) => {
+      const t = e.target;
+      if (t.matches('[data-f=amount], [data-c=gift_amount]')) t.value = num(amount(t.value));
+      if (t.closest('[data-pays]')) auto = false;
+      if (auto && ['contract_amount', 'start_date', 'end_date', 'installments'].indexOf(t.name) >= 0) redo(); else sum();
+    });
+    root.querySelector('[data-auto]').onclick = () => { auto = true; redo(); };
+    root.querySelector('[data-add]').onclick = () => { auto = false; body.insertAdjacentHTML('beforeend', payRow({})); sum(); };
+    body.onclick = (e) => { const b = e.target.closest('[data-del]'); if (b) { auto = false; b.closest('tr').remove(); sum(); } };
+    // مقادیر فرم برای ذخیره
+    return () => {
+      const v = {};
+      TEXTS.forEach((n) => { v[n] = root.querySelector('[data-c=' + n + ']').value; });
+      v.gift_amount = amount(root.querySelector('[data-c=gift_amount]').value);
+      v.services = [...root.querySelectorAll('[data-svc]:checked')].map((x) => x.value);
+      v.payments = [...body.rows].map((tr) => ({ method: tr.querySelector('[data-f=method]').value, date: tr.querySelector('[data-f=date]').value, amount: amount(tr.querySelector('[data-f=amount]').value), check_no: tr.querySelector('[data-f=check_no]').value }));
+      return v;
+    };
+  }
+
+  const blank = () => ({ client_title: 'آقای', services: [], payments: [], timeline: 'برنامه‌ی اولیه‌ی مورد تأیید کارفرما | 7 روز کاری از شروع قرارداد\nگزارش ماهانه | پایان هر ماه' });
+
   window.Contract = {
-    async tab(P, id, h) {
-      const { api, esc, guard, toast, toEn } = h;
+    fields, bind, blank,
+    // برگه‌ی «قرارداد»: وضعیت کامل بودن و دانلود
+    async tab(P, id, h, edit) {
+      const { api, esc, guard, toast } = h;
       const r = await api('GET', '/api/admin/projects/' + id + '/contract');
-      const d = r.data;
-      const num = (v) => v ? Number(v).toLocaleString('en-US') : '';
-      const amount = (s) => Number(toEn(s).replace(/[^\d]/g, '')) || 0;
-      const input = (name, label, value, cls) => '<label class="field"><span>' + label + '</span><input name="' + name + '" value="' + esc(value || '') + '"' + (cls ? ' class="' + cls + '"' : '') + '></label>';
-      const area = (name, label, value, rows) => '<label class="field"><span>' + label + '</span><textarea name="' + name + '" rows="' + rows + '">' + esc(value || '') + '</textarea></label>';
-      const payRow = (x) => '<tr><td><select name="method"><option' + (x.method === 'نقد' ? ' selected' : '') + '>نقد</option><option' + (x.method === 'چک' ? ' selected' : '') + '>چک</option></select></td>' +
-        '<td><input name="date" class="ltr" value="' + esc(x.date || '') + '" placeholder="1405/10/05"></td><td><input name="amount" class="ltr" inputmode="numeric" value="' + num(x.amount) + '"></td>' +
-        '<td><input name="check_no" class="ltr" value="' + esc(x.check_no || '') + '"></td><td><button type="button" class="btn light sm" data-del aria-label="حذف قسط">✕</button></td></tr>';
-
-      P.innerHTML = '<form class="form contract" autocomplete="off">' +
-        '<p class="small muted">مبلغ کل <b>' + fa(num(r.project.total) || '۰') + '</b> تومان و مدت <b>' + fa(r.project.start_date || '—') + '</b> تا <b>' + fa(r.project.end_date || '—') + '</b> از مشخصات پروژه خوانده می‌شود؛ برای تغییرشان دکمه‌ی «ویرایش» بالای صفحه را بزنید.</p>' +
-        '<h3>کارفرما</h3><div class="row"><label class="field"><span>عنوان</span><select name="client_title">' + ['آقای', 'خانم', 'شرکت'].map((t) => '<option' + (t === d.client_title ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></label>' +
-        input('client_name', 'نام کامل *', d.client_name) + input('client_national_id', 'کد ملی', d.client_national_id, 'ltr') + input('client_phone', 'تلفن', d.client_phone, 'ltr') + '</div>' +
-        '<div class="row">' + input('client_address', 'نشانی', d.client_address) + input('business', 'نام کسب‌وکار (در موضوع قرارداد)', d.business) + '</div>' +
-        '<h3>قرارداد</h3><div class="row">' + input('contract_no', 'شماره‌ی قرارداد', d.contract_no, 'ltr') + input('contract_date', 'تاریخ قرارداد *', d.contract_date, 'ltr') + input('months', 'مدت (ماه) *', d.months, 'ltr') + '</div>' +
-        '<h3>خدمات</h3><div class="row">' + r.services.map(([k, t]) => '<label class="check"><input type="checkbox" name="svc" value="' + k + '"' + (d.services.indexOf(k) >= 0 ? ' checked' : '') + '> ' + esc(t) + '</label>').join('') + '</div>' +
-        '<h3>اقساط پرداخت</h3><div class="table-wrap"><table><thead><tr><th>روش</th><th>سررسید</th><th>مبلغ (تومان)</th><th>شماره‌ی چک</th><th></th></tr></thead><tbody data-pays>' + d.payments.map(payRow).join('') + '</tbody></table></div>' +
-        '<div class="actions"><button type="button" class="btn light sm" data-add>+ قسط</button><span class="small" data-sum></span></div>' +
-        '<h3>خروجی‌ها و زمان‌بندی</h3><div class="row">' + area('outputs', 'خروجی ماهانه — هر خط: عنوان | تعداد', d.outputs, 6) + area('timeline', 'زمان‌بندی — هر خط: مرحله | زمان', d.timeline, 6) + '</div>' +
-        '<h3>اختیاری</h3><div class="row">' + input('gift_title', 'خدمت هدیه (مثلاً تدوین استراتژی)', d.gift_title) + input('gift_amount', 'ارزش هدیه (تومان)', num(d.gift_amount), 'ltr') + '</div>' +
-        area('extra', 'شرایط اختصاصی این قرارداد — هر خط یک بند', d.extra, 3) +
-        '<div class="actions"><button type="submit" class="btn">⬇ ذخیره و دریافت فایل Word</button></div>' +
-        '<p class="hint">فایل با فونت دوران ساخته می‌شود. برای PDF، فایل را در Word باز کنید و «Save as PDF» بزنید. قبل از امضا متن را یک بار کامل بخوانید.</p></form>';
-
-      const form = P.querySelector('form'), body = P.querySelector('[data-pays]');
-      const sum = () => {
-        const s = [...body.querySelectorAll('[name=amount]')].reduce((a, x) => a + amount(x.value), 0), diff = r.project.total - s;
-        const el = P.querySelector('[data-sum]');
-        el.textContent = 'جمع اقساط: ' + fa(num(s) || '0') + (diff ? ' — ' + fa(num(Math.abs(diff))) + (diff > 0 ? ' تومان کمتر از مبلغ قرارداد' : ' تومان بیشتر از مبلغ قرارداد') : ' ✓ برابر با مبلغ قرارداد');
-        el.classList.toggle('neg', !!diff);
-      };
-      sum();
-      form.addEventListener('input', (e) => { if (e.target.name === 'amount' || e.target.name === 'gift_amount') { const v = amount(e.target.value); e.target.value = num(v); } sum(); });
-      P.querySelector('[data-add]').onclick = () => { body.insertAdjacentHTML('beforeend', payRow({ method: 'نقد' })); sum(); };
-      body.onclick = (e) => { const b = e.target.closest('[data-del]'); if (b) { b.closest('tr').remove(); sum(); } };
-      form.onsubmit = (e) => {
-        e.preventDefault();
-        guard(form.querySelector('[type=submit]'), async () => {
-          const v = {};
-          ['client_title', 'client_name', 'client_national_id', 'client_phone', 'client_address', 'business', 'contract_no', 'contract_date', 'months', 'gift_title', 'outputs', 'timeline', 'extra'].forEach((n) => { v[n] = form.elements[n].value; });
-          v.gift_amount = amount(form.elements.gift_amount.value);
-          v.services = [...form.querySelectorAll('[name=svc]:checked')].map((x) => x.value);
-          v.payments = [...body.rows].map((tr) => ({ method: tr.querySelector('[name=method]').value, date: tr.querySelector('[name=date]').value, amount: amount(tr.querySelector('[name=amount]').value), check_no: tr.querySelector('[name=check_no]').value }));
-          await download(await api('POST', '/api/admin/projects/' + id + '/contract', v));
-          toast('فایل قرارداد دانلود شد ✓', 'ok');
-        });
-      };
+      const ok = !r.missing.length;
+      P.innerHTML = (ok ? '<div class="status-line ok">مشخصات قرارداد کامل است.</div>' :
+        '<div class="status-line warn"><b>برای دانلود، این موارد باید کامل شوند:</b></div><ul>' + r.missing.map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul>') +
+        '<div class="actions mt1"><button type="button" class="btn" data-dl' + (ok ? '' : ' disabled') + '>⬇ دریافت فایل Word قرارداد</button><button type="button" class="btn light" data-fill>' + (ok ? 'ویرایش مشخصات' : 'تکمیل مشخصات') + '</button></div>' +
+        '<p class="hint">فایل با فونت دوران ساخته می‌شود. برای PDF، در Word «Save as PDF» بزنید.</p>';
+      const b = P.querySelector('[data-fill]'); b.onclick = () => guard(b, edit);
+      const dl = P.querySelector('[data-dl]');
+      if (ok) dl.onclick = () => guard(dl, async () => { await download(await api('POST', '/api/admin/projects/' + id + '/contract', {})); toast('فایل قرارداد دانلود شد ✓', 'ok'); });
     },
 
     async companyCard(box, h) {
